@@ -1,0 +1,193 @@
+"use client"
+
+import React, { useEffect, useState } from "react"
+import Link from "next/link"
+import { PageShell } from "@/components/ui/page-shell"
+import { NODE_BAR_COLORS } from "@/components/mastery-path"
+import { masteredCount, shakyCount } from "@/lib/mastery"
+import {
+  deleteSession,
+  getDueCards,
+  loadSessions,
+  type LearningSession,
+} from "@/lib/sessions"
+
+export function MyLearningDashboard() {
+  const [sessions, setSessions] = useState<LearningSession[]>([])
+  const [dueCount, setDueCount] = useState(0)
+  const [loaded, setLoaded] = useState(false)
+  const [confirmId, setConfirmId] = useState<string | null>(null)
+
+  const refresh = () => {
+    const all = loadSessions()
+    setSessions(all)
+    setDueCount(getDueCards(all).length)
+  }
+
+  useEffect(() => {
+    refresh()
+    setLoaded(true)
+    window.addEventListener("everyday-teacher:sessions-changed", refresh)
+    return () => window.removeEventListener("everyday-teacher:sessions-changed", refresh)
+  }, [])
+
+  const handleDelete = (id: string) => {
+    deleteSession(id)
+    setConfirmId(null)
+    refresh()
+  }
+
+  return (
+    <PageShell
+      eyebrow="Your notebook"
+      title="My Learning"
+      description="Every topic you have started, kept in this browser. Pick up where you left off, or open the chat as history."
+      actions={
+        <>
+          {dueCount > 0 && (
+            <Link href="/review" className="btn-secondary">
+              Review ({dueCount})
+            </Link>
+          )}
+          <Link href="/" className="btn-primary">
+            + New topic
+          </Link>
+        </>
+      }
+    >
+      {!loaded ? (
+        <div role="status" aria-live="polite" className="panel p-8 text-center text-[15px] text-stone">
+          Loading your notes…
+        </div>
+      ) : sessions.length === 0 ? (
+        <div className="panel flex flex-col items-center px-6 py-14 text-center md:py-16">
+          <h2 className="t-title">Nothing here yet.</h2>
+          <p className="t-body mt-2 max-w-[400px] text-stone">
+            Start a chat on the Learn page. Your topics will appear here, each
+            with its mastery path.
+          </p>
+          <Link href="/" className="btn-primary mt-6">
+            Start learning
+          </Link>
+        </div>
+      ) : (
+        <ul className="space-y-3">
+          {sessions.map((session) => {
+            const date = new Date(session.updatedAt)
+            const totalNodes = session.nodes.length
+            const solid = masteredCount(session.nodes)
+            const shaky = shakyCount(session.nodes)
+            const isMastered = session.mastered || (totalNodes > 0 && solid === totalNodes)
+            // Only the first Continue from My Learning asks for the welcome-back recap.
+            const continueHref =
+              !isMastered && !session.resumeDone
+                ? `/?session=${session.id}&continue=1`
+                : `/?session=${session.id}`
+
+            return (
+              <li key={session.id} className="panel px-5 py-4 sm:px-6 sm:py-5">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        href={`/?session=${session.id}`}
+                        className="break-words text-[18px] font-medium leading-snug text-cream transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+                      >
+                        {session.title}
+                      </Link>
+                      <span
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                          isMastered ? "bg-cream text-night" : "border border-line text-stone"
+                        }`}
+                      >
+                        {isMastered ? "Mastered" : "In progress"}
+                      </span>
+                    </div>
+
+                    {totalNodes > 0 && (
+                      <>
+                        <p className="mt-2 text-[13px] text-stone">
+                          <span className="tabular">{solid}</span> of{" "}
+                          <span className="tabular">{totalNodes}</span> solid
+                          {shaky > 0 && (
+                            <>
+                              <span className="mx-2" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="tabular">{shaky}</span> shaky
+                            </>
+                          )}
+                        </p>
+                        <div className="mt-2 flex max-w-[300px] gap-1" aria-hidden="true">
+                          {session.nodes.map((node) => (
+                            <span
+                              key={node.id}
+                              className={`h-1.5 flex-1 rounded-full ${NODE_BAR_COLORS[node.state]}`}
+                            />
+                          ))}
+                        </div>
+                      </>
+                    )}
+
+                    <p className="mt-2 text-[13px] text-stone">
+                      {session.cards.length > 0 && (
+                        <>
+                          <span className="tabular">{session.cards.length}</span>{" "}
+                          {session.cards.length === 1 ? "card" : "cards"}
+                          <span className="mx-2" aria-hidden="true">
+                            ·
+                          </span>
+                        </>
+                      )}
+                      <span className="tabular">{session.messages.length}</span>{" "}
+                      {session.messages.length === 1 ? "message" : "messages"}
+                      <span className="mx-2" aria-hidden="true">
+                        ·
+                      </span>
+                      Last active <span className="tabular">{date.toLocaleDateString()}</span>
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {confirmId === session.id ? (
+                      <>
+                        <span className="text-[13px] text-stone">Delete this topic?</span>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(session.id)}
+                          className="btn-danger px-4 text-[13px]"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmId(null)}
+                          className="btn-secondary px-4 text-[13px]"
+                        >
+                          Keep
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmId(session.id)}
+                          className="btn-ghost px-3 text-[13px] hover:text-[#e08a7a]"
+                        >
+                          Delete
+                        </button>
+                        <Link href={continueHref} className="btn-primary px-5 text-[14px]">
+                          {isMastered ? "Review chat" : "Continue"}
+                        </Link>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </PageShell>
+  )
+}

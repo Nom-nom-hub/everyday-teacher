@@ -1,0 +1,1042 @@
+"use client"
+
+import React, { useCallback, useEffect, useRef, useState } from "react"
+import Link from "next/link"
+import { loadAIConfig, loadLearnerProfile } from "@/lib/ai/client-config"
+import { RichText } from "@/components/markdown"
+import { MasteryPathList, MasteryPathPanel, NODE_BAR_COLORS } from "@/components/mastery-path"
+import { ResultCard } from "@/components/result-card"
+import { splitTeacherReply } from "@/lib/learning-meta"
+import {
+  CONFIDENCES,
+  appendEvidence,
+  attachEvidenceResult,
+  buildCheckSubmission,
+  buildMasteryPayload,
+  carriedDoneFlag,
+  currentCheckNodeIndex,
+  deriveState,
+  emptyLessonState,
+  getCheckProgress,
+  getNextMoveOptions,
+  isResultWord,
+  masteredCount,
+  shakyCount,
+  type Confidence,
+  type EvidenceRecord,
+  type LessonState,
+  type NextMoveId,
+} from "@/lib/mastery"
+import {
+  getSession,
+  newSessionId,
+  saveSession,
+  type ChatTurn,
+  type LearningSession,
+} from "@/lib/sessions"
+
+const SUGGESTIONS = [
+  "Teach me how to make a monthly budget",
+  "Explain how credit scores work",
+  "Help me prepare for a job interview",
+  "How do I spot an online scam?",
+]
+
+const QUICK_ACTIONS = [
+  { label: "Quiz me", prompt: "Quiz me on what we have covered so far. Ask one question at a time." },
+  { label: "Example", prompt: "Give me a concrete everyday example of the last idea." },
+  { label: "Simpler", prompt: "Explain the last idea again in simpler words." },
+  { label: "Summary", prompt: "Summarize what I have learned so far in a few short bullets." },
+]
+
+interface CheckResultPayload {
+  nodeIndex: number
+  answer: string
+  reasoning: string
+  confidence: Confidence
+}
+
+interface RequestOptions {
+  resume?: boolean
+  checkResult?: CheckResultPayload
+  nextMove?: NextMoveId
+}
+
+const RESULT_LINE =
+  /^\s*(?:\*\*)?Result:\s*(?:Solid|Nearly there|Not yet|Not sure|A mix-up)(?:\*\*)?\s*[\r\n]*/i
+
+function stripResultHeadline(text: string): string {
+  return text.replace(RESULT_LINE, "").trim()
+}
+
+function countWords(text: string): number {
+  return text.trim().split(/\s+/).filter(Boolean).length
+}
+
+export function LearningChat() {
+  const [sessionId, setSessionId] = useState<string | null>(null)
+  const [turns, setTurns] = useState<ChatTurn[]>([])
+  const [lessonState, setLessonState] = useState<LessonState>(() => emptyLessonState())
+  const [evidence, setEvidence] = useState<EvidenceRecord[]>([])
+  const [input, setInput] = useState("")
+  const [isLoading, setIsLoading] = useState(false)
+  const [loadingLabel, setLoadingLabel] = useState("Working…")
+  const [error, setError] = useState<string | null>(null)
+  const [ready, setReady] = useState(false)
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
+  const [showCards, setShowCards] = useState(false)
+  const [mapOpen, setMapOpen] = useState(false)
+  const [cardIndex, setCardIndex] = useState(0)
+  const [cardFlipped, setCardFlipped] = useState(false)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  // The session id that already started a welcome-back recap in this mount.
+  const resumedForSessionRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const id = params.get("session")
+    const wantsContinue = params.get("continue") === "1"
+    if (id) {
+      const session = getSession(id)
+      if (session) {
+        const hasTurnMeta = session.messages.some((m) => m.role === "assistant" && m.meta)
+        let loadedTurns = session.messages
+        if (!hasTurnMeta && session.nodes.length > 0) {
+          const lastAssistant = [...loadedTurns].reverse().find((m) => m.role === "assistant")
+          if (lastAssistant) {
+            loadedTurns = loadedTurns.map((m) =>
+              m === lastAssistant
+                ? {
+                    ...m,
+                    meta: {
+                      milestones: session.nodes.map((n) => n.title),
+                      nodes: session.nodes.map((n, index) => ({ index, state: n.state })),
+                      phase: "teach" as const,
+                      practiceTask: session.task?.text ?? "",
+                      flashcards: session.cards,
+                      mastered: session.mastered,
+                    },
+                  }
+                : m
+            )
+          }
+        }
+        const derived = carriedDoneFlag(deriveState(loadedTurns), {
+          ...emptyLessonState(),
+          nodes: session.nodes,
+          task: session.task,
+          cards: session.cards,
+          mastered: session.mastered,
+        })
+        const withStored = {
+          ...derived,
+          task: derived.task ?? session.task,
+          cards: derived.cards.length > 0 ? derived.cards : session.cards,
+          mastered: derived.mastered || session.mastered,
+        }
+
+        // A plain open or reload never calls the teacher. Only Continue from
+        // My Learning asks for a recap, and only once per session.
+        const shouldResume =
+          wantsContinue &&
+          loadedTurns.length > 0 &&
+          !session.mastered &&
+          !session.resumeDone &&
+          resumedForSessionRef.current !== session.id
+
+        if (wantsContinue) {
+          window.history.replaceState(null, "", `/?session=${session.id}`)
+        }
+
+        setSessionId(session.id)
+        setTurns(loadedTurns)
+        setLessonState(withStored)
+        setEvidence(session.evidence)
+        setReady(true)
+
+        if (shouldResume) {
+          resumedForSessionRef.current = session.id
+          void resumeSession({ ...session, messages: loadedTurns }, withStored, session.evidence)
+        }
+        return
+      }
+      // Session no longer exists (for example, deleted in another tab).
+      window.history.replaceState(null, "", "/")
+      setError("That topic is not saved in this browser anymore. Start a new topic below.")
+      setReady(true)
+      return
+    }
+    setReady(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [turns, isLoading])
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = "auto"
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+  }, [input])
+
+  useEffect(() => {
+    if (!mapOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMapOpen(false)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [mapOpen])
+
+  const persist = useCallback(
+    (
+      id: string | null,
+      messages: ChatTurn[],
+      state: LessonState,
+      savedEvidence: EvidenceRecord[],
+      resumeDoneOverride?: boolean
+    ): string => {
+      const existing = id ? getSession(id) : null
+      const firstUser = messages.find((m) => m.role === "user")
+      const idToUse = id || newSessionId()
+      const now = Date.now()
+      const title = firstUser
+        ? firstUser.content.trim().slice(0, 70) || "New learning chat"
+        : "New learning chat"
+      const session: LearningSession = {
+        id: idToUse,
+        title,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        messages,
+        nodes: state.nodes,
+        evidence: savedEvidence,
+        task: state.task,
+        cards: state.cards,
+        mastered: state.mastered,
+        resumeDone: resumeDoneOverride ?? existing?.resumeDone ?? false,
+      }
+      saveSession(session)
+      return idToUse
+    },
+    []
+  )
+
+  const startNewChat = () => {
+    resumedForSessionRef.current = null
+    setSessionId(null)
+    setTurns([])
+    setLessonState(emptyLessonState())
+    setEvidence([])
+    setInput("")
+    setError(null)
+    setShowCards(false)
+    setMapOpen(false)
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", "/")
+    }
+    inputRef.current?.focus()
+  }
+
+  const requestReply = async (
+    history: ChatTurn[],
+    stateForRequest: LessonState,
+    options: RequestOptions = {}
+  ): Promise<string> => {
+    const res = await fetch("/api/advisor", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: history.map(({ role, content }) => ({ role, content })),
+        resume: options.resume === true,
+        checkResult: options.checkResult,
+        nextMove: options.nextMove,
+        mastery: buildMasteryPayload(stateForRequest),
+        aiConfig: loadAIConfig(),
+        profile: loadLearnerProfile(),
+      }),
+    })
+    let data: any = null
+    try {
+      data = await res.json()
+    } catch {
+      data = null
+    }
+    if (!res.ok) {
+      throw new Error(data?.error || `Request failed (${res.status})`)
+    }
+    return data?.choices?.[0]?.message?.content || ""
+  }
+
+  const describeError = (err: any) => {
+    const message = typeof err?.message === "string" ? err.message : ""
+    if (message.includes("API key")) {
+      return "No usable FreeAI API key found. Add or check your key in Settings."
+    }
+    if (/failed to fetch|network|load failed/i.test(message)) {
+      return "Could not reach the local teacher service. Check that the server is running and try again."
+    }
+    return "The teacher could not respond right now. Check your connection and key, then try again."
+  }
+
+  const applyReply = (
+    historyBefore: ChatTurn[],
+    raw: string,
+    baseState: LessonState,
+    id: string | null,
+    evidenceBase: EvidenceRecord[],
+    options: { resumeDone?: boolean; allowResult?: boolean } = {}
+  ) => {
+    let { text, meta } = splitTeacherReply(raw)
+
+    // A result only counts after the learner has picked a confidence.
+    // If the teacher tries to judge early, keep the check open and hide it.
+    if (options.allowResult !== true) {
+      const hadResult = Boolean(meta.resultWord) || RESULT_LINE.test(text)
+      const checkNode = typeof meta.checkNode === "number" ? meta.checkNode : undefined
+      meta = {
+        ...meta,
+        resultWord: undefined,
+        nextMoves: undefined,
+        recommendedMove: undefined,
+        recommendedReason: undefined,
+        mastered: undefined,
+        nodes: meta.nodes?.filter((u) => u.state === "learning" || u.state === "not_started"),
+      }
+      if (hadResult) {
+        text = "Thanks. Pick your confidence when you are ready."
+        meta = { phase: "checking", ...(checkNode !== undefined ? { checkNode } : {}) }
+      } else if (meta.phase === "result") {
+        meta = { ...meta, phase: "checking" }
+      }
+    }
+
+    const nextTurns: ChatTurn[] = [...historyBefore, { role: "assistant", content: text, meta }]
+    const nextState = carriedDoneFlag(deriveState(nextTurns), baseState)
+
+    let nextEvidence = evidenceBase
+    if (isResultWord(meta.resultWord)) {
+      const index =
+        typeof meta.checkNode === "number" && nextState.nodes[meta.checkNode]
+          ? meta.checkNode
+          : nextState.checkNode ?? baseState.checkNode
+      let nodeId =
+        index !== null && index !== undefined && nextState.nodes[index]
+          ? nextState.nodes[index].id
+          : undefined
+      if (!nodeId) nodeId = evidenceBase[evidenceBase.length - 1]?.nodeId
+      if (nodeId) nextEvidence = attachEvidenceResult(evidenceBase, nodeId, meta.resultWord)
+    }
+
+    setTurns(nextTurns)
+    setLessonState(nextState)
+    setEvidence(nextEvidence)
+    const savedId = persist(id, nextTurns, nextState, nextEvidence, options.resumeDone)
+    if (savedId && savedId !== id) {
+      setSessionId(savedId)
+      window.history.replaceState(null, "", `/?session=${savedId}`)
+    }
+  }
+
+  const resumeSession = async (
+    session: LearningSession,
+    baseState: LessonState,
+    evidenceBase: EvidenceRecord[]
+  ) => {
+    if (session.messages.length === 0) return
+    setIsLoading(true)
+    setLoadingLabel("Picking up where you left off…")
+    setError(null)
+    try {
+      const raw = await requestReply(session.messages, baseState, { resume: true })
+      if (resumedForSessionRef.current !== session.id) return
+      applyReply(session.messages, raw, baseState, session.id, evidenceBase, {
+        resumeDone: true,
+        allowResult: baseState.phase === "result",
+      })
+    } catch (err: any) {
+      setError(describeError(err))
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const send = async (
+    rawText: string,
+    options: { visibleText?: string; nextMove?: NextMoveId } = {}
+  ) => {
+    const text = rawText.trim()
+    if (!text || isLoading) return
+
+    setError(null)
+    const checkBefore = getCheckProgress(turns)
+    const userTurn: ChatTurn = { role: "user", content: options.visibleText ?? text }
+    const history: ChatTurn[] = [...turns, userTurn]
+    setTurns(history)
+    setInput("")
+    setIsLoading(true)
+
+    if (options.nextMove) {
+      const nextMoveLabels: Record<NextMoveId, string> = {
+        another_way: "Finding another way in…",
+        worked_example: "Working through an example…",
+        try_again: "Writing a fresh case…",
+        next_node: "Preparing the next node…",
+      }
+      setLoadingLabel(nextMoveLabels[options.nextMove])
+    } else if (checkBefore.open && checkBefore.stage === "answer") {
+      setLoadingLabel("Reading your answer…")
+    } else if (checkBefore.open && checkBefore.stage === "reasoning") {
+      setLoadingLabel("Reading your reasoning…")
+    } else {
+      setLoadingLabel("Teacher is thinking…")
+    }
+
+    try {
+      const raw = await requestReply(history, lessonState, { nextMove: options.nextMove })
+      applyReply(history, raw, lessonState, sessionId, evidence)
+    } catch (err: any) {
+      setError(describeError(err))
+      setTurns((prev) => prev.slice(0, -1))
+      if (!options.nextMove) setInput(text)
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const submitConfidence = async (confidence: Confidence) => {
+    if (isLoading) return
+    const submission = buildCheckSubmission(turns, confidence)
+    if (!submission) {
+      setError("Finish your answer and reasoning in the chat before you pick a confidence.")
+      return
+    }
+
+    setError(null)
+    const node = lessonState.nodes[submission.nodeIndex]
+    const process = `Typed in the chat · ${countWords(submission.answer)} word answer, ${countWords(
+      submission.reasoning
+    )} words of reasoning`
+    const record: Omit<EvidenceRecord, "result"> = {
+      nodeId: node?.id ?? `n${submission.nodeIndex + 1}`,
+      answer: submission.answer,
+      reasoning: submission.reasoning,
+      confidence: submission.confidence,
+      date: Date.now(),
+      process,
+    }
+    if (node?.title) record.nodeTitle = node.title
+    const nextEvidence = appendEvidence(evidence, record)
+
+    const userTurn: ChatTurn = { role: "user", content: submission.userText }
+    const history: ChatTurn[] = [...turns, userTurn]
+    setTurns(history)
+    setEvidence(nextEvidence)
+    setIsLoading(true)
+    setLoadingLabel("Marking your evidence…")
+
+    try {
+      const raw = await requestReply(history, lessonState, {
+        checkResult: {
+          nodeIndex: submission.nodeIndex,
+          answer: submission.answer,
+          reasoning: submission.reasoning,
+          confidence: submission.confidence,
+        },
+      })
+      applyReply(history, raw, lessonState, sessionId, nextEvidence, { allowResult: true })
+    } catch (err: any) {
+      setError(describeError(err))
+      setTurns((prev) => prev.slice(0, -1))
+      setEvidence(evidence)
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const regenerate = async () => {
+    if (isLoading || turns.length === 0) return
+    const last = turns[turns.length - 1]
+    if (last.role !== "assistant") return
+
+    setError(null)
+    const history = turns.slice(0, -1)
+    const baseState = carriedDoneFlag(deriveState(history), lessonState)
+    const lastUser = history[history.length - 1]
+    let options: RequestOptions = {}
+    if (lastUser?.role === "user" && /^Confidence:\s*/i.test(lastUser.content)) {
+      const rec = evidence[evidence.length - 1]
+      if (rec) {
+        const nodeIndex = baseState.nodes.findIndex((n) => n.id === rec.nodeId)
+        options = {
+          checkResult: {
+            nodeIndex: nodeIndex >= 0 ? nodeIndex : baseState.checkNode ?? 0,
+            answer: rec.answer,
+            reasoning: rec.reasoning,
+            confidence: rec.confidence,
+          },
+        }
+      }
+    }
+
+    const allowResult =
+      baseState.phase === "result" ||
+      (lastUser?.role === "user" && /^Confidence:\s*/i.test(lastUser.content))
+
+    setTurns(history)
+    setIsLoading(true)
+    setLoadingLabel("Rewriting the last reply…")
+    try {
+      const raw = await requestReply(history, baseState, options)
+      applyReply(history, raw, baseState, sessionId, evidence, { allowResult })
+    } catch (err: any) {
+      setError(describeError(err))
+      setTurns(turns)
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const toggleTaskDone = () => {
+    if (!lessonState.task) return
+    const nextState = {
+      ...lessonState,
+      task: { ...lessonState.task, done: !lessonState.task.done },
+    }
+    setLessonState(nextState)
+    persist(sessionId, turns, nextState, evidence)
+  }
+
+  const reportTask = () => {
+    if (!lessonState.task) return
+    setInput(`I did the practice task: "${lessonState.task.text}". Here is what I did: `)
+    inputRef.current?.focus()
+  }
+
+  const copyReply = async (index: number, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content)
+      setCopiedIndex(index)
+      window.setTimeout(() => setCopiedIndex((current) => (current === index ? null : current)), 1600)
+    } catch {
+      setError("Could not copy. Your browser blocked clipboard access.")
+    }
+  }
+
+  const downloadChat = () => {
+    if (turns.length === 0) return
+    const firstUser = turns.find((t) => t.role === "user")
+    const title = firstUser ? firstUser.content.trim().slice(0, 70) : "learning-chat"
+    const body = turns
+      .map((t) => `${t.role === "user" ? "**You:**" : "**Teacher:**"}\n\n${t.content}\n`)
+      .join("\n---\n\n")
+    const markdown = `# ${title}\n\n_Saved from Everyday Teacher on ${new Date().toLocaleDateString()}_\n\n${body}`
+    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `${title.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "learning-chat"}.md`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  }
+
+  const check = getCheckProgress(turns)
+  const composerLocked = check.open && check.stage === "confidence"
+  const nextMoveOptions = getNextMoveOptions(lessonState)
+  const hasConversation = turns.length > 0
+  const hasNodes = lessonState.nodes.length > 0
+  const currentIndex = currentCheckNodeIndex(lessonState)
+  const currentNode = currentIndex !== null ? lessonState.nodes[currentIndex] : null
+  const solid = masteredCount(lessonState.nodes)
+  const shaky = shakyCount(lessonState.nodes)
+
+  // The latest result reply renders as an evidence card instead of a bubble.
+  let resultTurnIndex = -1
+  if (lessonState.phase === "result" && lessonState.resultWord) {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].role === "assistant" && turns[i].meta?.phase === "result") {
+        resultTurnIndex = i
+        break
+      }
+    }
+  }
+  const resultNodeIndex =
+    lessonState.checkNode !== null && lessonState.nodes[lessonState.checkNode]
+      ? lessonState.checkNode
+      : lessonState.nodes.findIndex((n) => n.lastResult === lessonState.resultWord)
+  const resultNode = resultNodeIndex >= 0 ? lessonState.nodes[resultNodeIndex] : undefined
+  const resultEvidence = resultNode
+    ? [...evidence].reverse().find((e) => e.nodeId === resultNode.id)
+    : evidence[evidence.length - 1]
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault()
+      if (!composerLocked) send(input)
+    }
+  }
+
+  const composerPlaceholder = composerLocked
+    ? "Pick your confidence above."
+    : check.open && check.stage === "answer"
+      ? "Write your answer..."
+      : check.open && check.stage === "reasoning"
+        ? "Explain your reasoning..."
+        : "Tell the teacher what you want to learn..."
+
+  return (
+    <>
+      <div className="grid h-full min-h-0 gap-5 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px]">
+        {/* Main chat panel */}
+        <section className="panel flex min-h-0 min-w-0 flex-col overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line px-4 py-2 md:px-6">
+            <span className="eyebrow">Lesson notes</span>
+            {hasConversation && (
+              <div className="flex flex-wrap items-center gap-0.5">
+                {lessonState.cards.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCardIndex(0)
+                      setCardFlipped(false)
+                      setShowCards(true)
+                    }}
+                    className="btn-ghost px-2.5 text-[13px]"
+                  >
+                    Flashcards ({lessonState.cards.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={downloadChat}
+                  className="btn-ghost px-2.5 text-[13px]"
+                  disabled={isLoading}
+                >
+                  Save notes
+                </button>
+                <button
+                  type="button"
+                  onClick={startNewChat}
+                  className="btn-ghost px-2.5 text-[13px]"
+                  disabled={isLoading}
+                >
+                  + New topic
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Phone: compact path bar + map sheet */}
+          {hasNodes && (
+            <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3 lg:hidden">
+              <div className="min-w-0 flex-1">
+                <p className="tabular text-[12px] text-stone">
+                  {currentIndex !== null
+                    ? `Node ${currentIndex + 1} of ${lessonState.nodes.length}`
+                    : `All ${lessonState.nodes.length} nodes`}{" "}
+                  · {solid} solid{shaky > 0 ? ` · ${shaky} shaky` : ""}
+                </p>
+                <p className="mt-0.5 truncate text-[14px] text-cream">
+                  {currentNode ? currentNode.title : "Every node is solid."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMapOpen(true)}
+                className="btn-secondary shrink-0 px-4 text-[13px]"
+                aria-haspopup="dialog"
+              >
+                Map
+              </button>
+            </div>
+          )}
+
+          {/* Transcript */}
+          <div
+            ref={scrollRef}
+            className="min-h-0 flex-1 space-y-5 overflow-y-auto overflow-x-hidden px-4 py-5 md:px-6 md:py-6"
+          >
+            {!hasConversation && ready && (
+              <div className="flex min-h-full flex-col justify-center py-2">
+                <p className="eyebrow">Try asking</p>
+                <div className="mt-3 flex flex-col gap-2">
+                  {SUGGESTIONS.map((suggestion) => (
+                    <button
+                      key={suggestion}
+                      type="button"
+                      onClick={() => send(suggestion)}
+                      disabled={isLoading}
+                      className="group flex w-full items-center justify-between gap-3 rounded-[16px] border border-line bg-night-2 px-4 py-3 text-left text-[15px] text-cream-muted transition-colors hover:border-line-strong hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream disabled:opacity-40"
+                    >
+                      <span>{suggestion}</span>
+                      <span
+                        className="shrink-0 text-stone transition-transform group-hover:translate-x-0.5 group-hover:text-cream"
+                        aria-hidden="true"
+                      >
+                        →
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {turns.map((turn, index) => {
+              if (turn.role === "user") {
+                return (
+                  <div key={index} className="flex justify-end">
+                    <div className="max-w-[88%] rounded-[18px] rounded-br-[6px] bg-cream px-4 py-2.5 text-[15px] text-night">
+                      <p className="whitespace-pre-wrap break-words leading-[1.5]">{turn.content}</p>
+                    </div>
+                  </div>
+                )
+              }
+
+              if (index === resultTurnIndex && lessonState.resultWord) {
+                return (
+                  <ResultCard
+                    key={index}
+                    resultWord={lessonState.resultWord}
+                    nodeTitle={resultNode?.title}
+                    nodeNumber={resultNodeIndex >= 0 ? resultNodeIndex + 1 : null}
+                    nodeTotal={lessonState.nodes.length}
+                    explanation={stripResultHeadline(turn.content)}
+                    evidence={resultEvidence}
+                    moves={nextMoveOptions.moves}
+                    recommendedReason={nextMoveOptions.recommendedReason}
+                    loading={isLoading}
+                    onMove={(id, label) => send(label, { visibleText: label, nextMove: id })}
+                  />
+                )
+              }
+
+              const isLast = index === turns.length - 1
+              return (
+                <div key={index} className="group max-w-[95%]">
+                  <div className="mb-1 flex items-center justify-between gap-3">
+                    <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-stone">
+                      Teacher
+                    </span>
+                    <div className="flex items-center gap-1 opacity-100 transition-opacity focus-within:opacity-100 md:opacity-0 md:group-hover:opacity-100">
+                      <button
+                        type="button"
+                        onClick={() => copyReply(index, turn.content)}
+                        className="min-h-[44px] rounded-full px-2 text-[12px] text-stone transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream md:min-h-[32px]"
+                      >
+                        {copiedIndex === index ? "Copied" : "Copy"}
+                      </button>
+                      {isLast && !isLoading && (
+                        <button
+                          type="button"
+                          onClick={regenerate}
+                          className="min-h-[44px] rounded-full px-2 text-[12px] text-stone transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream md:min-h-[32px]"
+                        >
+                          Regenerate
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="rounded-[18px] rounded-bl-[6px] bg-night-2 px-4 py-3.5">
+                    <RichText text={turn.content} />
+                  </div>
+                </div>
+              )
+            })}
+
+            {isLoading && (
+              <div role="status" aria-live="polite" className="flex items-center gap-2.5 py-1 text-[14px] text-stone">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cream/70" aria-hidden="true" />
+                <span>{loadingLabel}</span>
+              </div>
+            )}
+
+            {/* Practice task lives in the notes flow, not in the composer area */}
+            {lessonState.task && (
+              <div className="panel-soft p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="eyebrow">Practice task</span>
+                  {lessonState.task.done && (
+                    <span className="text-[12px] text-[#a6c3a8]">Done ✓</span>
+                  )}
+                </div>
+                <p className="mt-2 text-[15px] leading-[1.55] text-cream-muted">{lessonState.task.text}</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={reportTask}
+                    disabled={isLoading || check.open}
+                    className="btn-primary min-h-[44px] px-4 text-[13px]"
+                  >
+                    Report back
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleTaskDone}
+                    className="btn-secondary min-h-[44px] px-4 text-[13px]"
+                  >
+                    {lessonState.task.done ? "Mark not done" : "Mark done"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="mx-4 mb-3 rounded-[16px] border border-[#e08a7a]/40 bg-night-2 px-4 py-3 text-[14px] leading-[1.5] text-[#e08a7a] md:mx-6"
+            >
+              {error}{" "}
+              <Link href="/settings" className="font-medium text-cream underline underline-offset-2">
+                Open Settings
+              </Link>
+            </div>
+          )}
+
+          {/* Evidence check controls stay above the composer */}
+          {check.open && (
+            <div className="border-t border-line px-4 py-4 md:px-6">
+              <div className="panel-soft p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="eyebrow">Evidence check</span>
+                  {check.nodeIndex !== null && lessonState.nodes[check.nodeIndex] && (
+                    <span className="tabular text-[12px] text-stone">
+                      Node {check.nodeIndex + 1} of {lessonState.nodes.length}
+                    </span>
+                  )}
+                </div>
+
+                {check.stage === "answer" && (
+                  <>
+                    <p className="mt-2 text-[14px] leading-[1.55] text-cream-muted">
+                      Answer the task in the chat, in your own words.
+                    </p>
+                    <p className="mt-2 text-[12px] leading-[1.5] text-stone">
+                      Then explain your reasoning, and pick how sure you are.
+                    </p>
+                  </>
+                )}
+
+                {check.stage === "reasoning" && (
+                  <p className="mt-2 text-[14px] leading-[1.55] text-cream-muted">
+                    Answer saved. Now explain your reasoning in the chat, in your own words.
+                  </p>
+                )}
+
+                {check.stage === "confidence" && (
+                  <>
+                    <p className="mt-2 text-[14px] leading-[1.55] text-cream-muted">
+                      Answer and reasoning saved. How sure are you?
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Pick your confidence">
+                      {CONFIDENCES.map((confidence) => (
+                        <button
+                          key={confidence}
+                          type="button"
+                          onClick={() => submitConfidence(confidence)}
+                          disabled={isLoading}
+                          className="btn-secondary min-h-[44px] px-5 py-2 text-[14px]"
+                        >
+                          {confidence}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="mt-2.5 text-[12px] leading-[1.45] text-stone">
+                      Not sure is always allowed. It is never a failure.
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Quick actions */}
+          {hasConversation && !check.open && lessonState.phase !== "result" && (
+            <div className="flex flex-wrap gap-2 border-t border-line px-4 py-2.5 md:px-6">
+              {QUICK_ACTIONS.map((action) => (
+                <button
+                  key={action.label}
+                  type="button"
+                  onClick={() => send(action.prompt)}
+                  disabled={isLoading}
+                  className="min-h-[44px] rounded-full border border-line bg-night-2 px-4 text-[13px] text-stone transition-colors hover:border-line-strong hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream disabled:opacity-40"
+                >
+                  {action.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Composer pinned at the bottom of the panel */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!composerLocked) send(input)
+            }}
+            className="border-t border-line px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))] md:px-6 md:py-4"
+          >
+            <div className="flex items-end gap-2 rounded-[18px] border border-line bg-night-2 p-2 focus-within:border-line-strong">
+              <label htmlFor="learning-chat-input" className="sr-only">
+                What do you want to learn?
+              </label>
+              <textarea
+                id="learning-chat-input"
+                ref={inputRef}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={composerPlaceholder}
+                rows={1}
+                disabled={isLoading || composerLocked}
+                className="block max-h-36 min-h-[44px] flex-1 resize-none overflow-y-auto bg-transparent px-2 py-2.5 text-[16px] leading-[1.4] text-cream placeholder:text-stone-dark focus:outline-none disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                className="btn-primary min-h-[44px] shrink-0 px-5 text-[14px]"
+                disabled={isLoading || composerLocked || !input.trim()}
+              >
+                Send
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {/* Wide screens: calm mastery path side panel */}
+        <aside className="hidden min-h-0 overflow-y-auto pb-1 lg:block">
+          <MasteryPathPanel
+            nodes={lessonState.nodes}
+            currentIndex={currentIndex}
+            mastered={lessonState.mastered}
+          />
+        </aside>
+      </div>
+
+      {/* Phone map sheet */}
+      {mapOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center lg:hidden">
+          <button
+            type="button"
+            aria-label="Close map"
+            className="absolute inset-0 bg-black/60"
+            onClick={() => setMapOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mastery path"
+            className="relative max-h-[82dvh] w-full max-w-[560px] overflow-y-auto rounded-t-[24px] border-t border-line bg-panel px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="eyebrow">Mastery path</p>
+                <p className="tabular mt-1 text-[12px] text-stone">
+                  {currentIndex !== null
+                    ? `Node ${currentIndex + 1} of ${lessonState.nodes.length}`
+                    : `All ${lessonState.nodes.length} nodes`}{" "}
+                  · {solid} solid{shaky > 0 ? ` · ${shaky} shaky` : ""}
+                </p>
+                <h2 className="mt-1.5 text-[18px] leading-snug text-cream">
+                  {currentNode ? currentNode.title : "Every node is solid."}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMapOpen(false)}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-stone transition-colors hover:bg-panel-2 hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+                aria-label="Close mastery path"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="mt-3 flex gap-1" aria-hidden="true">
+              {lessonState.nodes.map((node) => (
+                <span
+                  key={node.id}
+                  className={`h-1 flex-1 rounded-full ${NODE_BAR_COLORS[node.state]}`}
+                />
+              ))}
+            </div>
+            <div className="mt-4 border-t border-line pt-3">
+              <MasteryPathList nodes={lessonState.nodes} currentIndex={currentIndex} />
+            </div>
+            {lessonState.mastered && solid === lessonState.nodes.length && (
+              <p className="mt-4 rounded-full bg-cream px-3 py-1.5 text-center text-[12px] font-medium text-night">
+                Topic mastered
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Flashcards modal */}
+      {showCards && lessonState.cards.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Flashcards"
+        >
+          <div className="panel w-full max-w-md p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="t-title">Flashcards</h3>
+              <button
+                type="button"
+                onClick={() => setShowCards(false)}
+                className="flex h-11 w-11 items-center justify-center rounded-full text-stone transition-colors hover:bg-panel-2 hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+                aria-label="Close flashcards"
+              >
+                ✕
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCardFlipped((f) => !f)}
+              className="flex min-h-[180px] w-full flex-col items-center justify-center rounded-[18px] bg-night-2 px-5 py-6 text-center transition-colors hover:bg-night"
+            >
+              <span className="eyebrow mb-2">{cardFlipped ? "Answer" : "Question"}</span>
+              <span className="text-[18px] leading-snug text-cream">
+                {cardFlipped ? lessonState.cards[cardIndex]?.a : lessonState.cards[cardIndex]?.q}
+              </span>
+              <span className="mt-4 text-[12px] text-stone-dark">
+                {cardFlipped ? "Click to see the question" : "Click to reveal the answer"}
+              </span>
+            </button>
+
+            <div className="mt-4 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCardIndex((i) => (i - 1 + lessonState.cards.length) % lessonState.cards.length)
+                  setCardFlipped(false)
+                }}
+                className="btn-secondary px-4 text-[13px]"
+              >
+                ← Prev
+              </button>
+              <span className="tabular text-[13px] text-stone">
+                {cardIndex + 1} / {lessonState.cards.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setCardIndex((i) => (i + 1) % lessonState.cards.length)
+                  setCardFlipped(false)
+                }}
+                className="btn-secondary px-4 text-[13px]"
+              >
+                Next →
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}

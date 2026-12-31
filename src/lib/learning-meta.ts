@@ -1,0 +1,193 @@
+import type { Flashcard } from "./sessions"
+import {
+  MAX_NODES,
+  RESULT_WORDS,
+  isNextMoveId,
+  isNodeState,
+  isPhase,
+  isResultWord,
+  type NextMoveId,
+  type NodeUpdate,
+  type ResultWord,
+  type TeacherMeta,
+} from "./mastery"
+
+export type { TeacherMeta } from "./mastery"
+
+// Parses the hidden lesson state block the teacher appends to each reply:
+// <!--meta {"milestones":["..."],"nodes":[...],"phase":"check","checkNode":0,...}-->
+// The parser is strict about values and forgiving about damage: a broken,
+// unknown, or cut-off block is removed from the text and never throws or wipes
+// the saved map.
+
+export interface ParsedReply {
+  text: string
+  meta: TeacherMeta
+}
+
+// Accept any HTML comment marker. The teacher normally writes <!--meta {...}-->,
+// but models sometimes drop the word "meta". Both are handled.
+const META_MARKER = /<!--/g
+
+function parseJsonLoose(raw: string): unknown {
+  let text = raw.trim()
+  if (text.startsWith("```")) {
+    text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim()
+  }
+  try {
+    return JSON.parse(text)
+  } catch {
+    // Sometimes a model adds a trailing fence or stray newline. Try the largest
+    // {...} part before giving up.
+    const first = text.indexOf("{")
+    const last = text.lastIndexOf("}")
+    if (first >= 0 && last > first) {
+      try {
+        return JSON.parse(text.slice(first, last + 1))
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+}
+
+function readNodeUpdates(input: unknown): NodeUpdate[] | undefined {
+  if (!Array.isArray(input)) return undefined
+  const updates: NodeUpdate[] = []
+  for (const item of input) {
+    if (!item || typeof item !== "object") continue
+    const value = item as Record<string, unknown>
+    if (typeof value.index !== "number" || !Number.isInteger(value.index) || value.index < 0) continue
+    const update: NodeUpdate = { index: value.index }
+    if (isNodeState(value.state)) update.state = value.state
+    if (isResultWord(value.result)) update.result = value.result
+    // Skip updates with no usable state or result.
+    if (update.state || update.result) updates.push(update)
+  }
+  return updates
+}
+
+function readMetaObject(parsed: unknown, meta: TeacherMeta): void {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
+  const obj = parsed as Record<string, unknown>
+
+  if (Array.isArray(obj.milestones)) {
+    const milestones = obj.milestones
+      .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      .map((x) => x.trim())
+      .slice(0, MAX_NODES)
+    if (milestones.length > 0) meta.milestones = milestones
+  }
+
+  const nodes = readNodeUpdates(obj.nodes)
+  if (nodes && nodes.length > 0) meta.nodes = nodes
+
+  if (isPhase(obj.phase)) meta.phase = obj.phase
+
+  if (typeof obj.checkNode === "number" && Number.isInteger(obj.checkNode) && obj.checkNode >= 0) {
+    meta.checkNode = obj.checkNode
+  }
+
+  if (isResultWord(obj.resultWord)) meta.resultWord = obj.resultWord
+
+  if (Array.isArray(obj.nextMoves)) {
+    const seen = new Set<NextMoveId>()
+    const moves: NextMoveId[] = []
+    for (const id of obj.nextMoves) {
+      if (isNextMoveId(id) && !seen.has(id)) {
+        seen.add(id)
+        moves.push(id)
+      }
+    }
+    if (moves.length > 0) meta.nextMoves = moves
+  }
+
+  if (isNextMoveId(obj.recommendedMove)) meta.recommendedMove = obj.recommendedMove
+
+  if (typeof obj.recommendedReason === "string") {
+    meta.recommendedReason = obj.recommendedReason.trim().slice(0, 240)
+  }
+
+  if (typeof obj.practiceTask === "string") {
+    meta.practiceTask = obj.practiceTask.trim()
+  }
+
+  if (Array.isArray(obj.flashcards)) {
+    const cards: Flashcard[] = []
+    for (const c of obj.flashcards) {
+      if (!c || typeof c !== "object") continue
+      const card = c as Record<string, unknown>
+      if (typeof card.q === "string" && card.q.trim() && typeof card.a === "string" && card.a.trim()) {
+        cards.push({ q: card.q.trim(), a: card.a.trim() })
+      }
+    }
+    if (cards.length > 0) meta.newCards = cards
+  }
+
+  if (typeof obj.mastered === "boolean") meta.mastered = obj.mastered
+
+  // Legacy fields
+  if (Array.isArray(obj.completed)) {
+    const completed = obj.completed.filter(
+      (x): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0
+    )
+    if (completed.length > 0) meta.completed = completed
+  }
+}
+
+export function splitTeacherReply(raw: string): ParsedReply {
+  const source = typeof raw === "string" ? raw : ""
+  const meta: TeacherMeta = {}
+  let text = ""
+  let cursor = 0
+  let match: RegExpExecArray | null
+
+  META_MARKER.lastIndex = 0
+  while ((match = META_MARKER.exec(source)) !== null) {
+    // Keep the visible text before this marker.
+    text += source.slice(cursor, match.index)
+    const afterMarker = match.index + match[0].length
+    const closeIndex = source.indexOf("-->", afterMarker)
+
+    if (closeIndex === -1) {
+      // Cut-off block: drop the rest of the reply and keep what came before.
+      cursor = source.length
+      break
+    }
+
+    const jsonText = source
+      .slice(afterMarker, closeIndex)
+      .replace(/^\s*meta\b/i, "")
+      .trim()
+    const parsed = parseJsonLoose(jsonText)
+    if (parsed) readMetaObject(parsed, meta)
+
+    cursor = closeIndex + 3
+    META_MARKER.lastIndex = cursor
+  }
+
+  if (cursor < source.length) {
+    text += source.slice(cursor)
+  }
+
+  const cleanText = text.trim()
+
+  // Fallback: if the model forgot the hidden block but opened the reply with
+  // the required result line, still record the result and phase.
+  if (!meta.resultWord) {
+    const firstLine = cleanText.split(/\r?\n/)[0] ?? ""
+    const match = /^\s*\*\*Result:\s*(.+?)\*\*\s*$/.exec(firstLine) ?? /^\s*Result:\s*(.+?)\s*$/i.exec(firstLine)
+    if (match) {
+      const word = RESULT_WORDS.find((w) => w.toLowerCase() === match[1].trim().toLowerCase()) as
+        | ResultWord
+        | undefined
+      if (word) {
+        meta.resultWord = word
+        if (!meta.phase) meta.phase = "result"
+      }
+    }
+  }
+
+  return { text: cleanText, meta }
+}
