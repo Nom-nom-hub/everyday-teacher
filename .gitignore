@@ -1,0 +1,34 @@
+# dependencies
+node_modules/
+
+# next.js
+.next/
+out/
+dist/
+
+# local env
+.env
+.env.*
+!.env.example
+
+# build and tool output
+tsconfig.tsbuildinfo
+*.log
+*.tsbuildinfo
+
+# local agent tooling
+.agents/
+.claude/
+.cursor/
+.devin/
+.freebuff/
+
+# local scratch files
+first-30.txt
+first-60.txt
+matches.txt
+ts-errors*.txt
+
+# OS
+.DS_Store
+Thumbs.db
