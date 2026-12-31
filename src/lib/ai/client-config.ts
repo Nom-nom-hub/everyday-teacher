@@ -2,6 +2,8 @@
 // this browser (localStorage) and sent to the local server per request.
 // It is never saved on disk and never sent to any third party except FreeAI.
 
+import { DEFAULT_MODEL_ID, LEGACY_MODEL_ID } from "./models"
+
 export interface AIConfig {
   apiKey: string
   baseUrl: string
@@ -20,7 +22,7 @@ export interface LearnerProfile {
 export const DEFAULT_AI_CONFIG: AIConfig = {
   apiKey: "",
   baseUrl: "https://www.freeai.com/api/v1",
-  model: "gpt-3.5-turbo",
+  model: DEFAULT_MODEL_ID,
 }
 
 export const DEFAULT_LEARNER_PROFILE: LearnerProfile = {
@@ -38,10 +40,14 @@ export function loadAIConfig(): AIConfig {
     const raw = window.localStorage.getItem(STORAGE_KEY)
     if (!raw) return { ...DEFAULT_AI_CONFIG }
     const parsed = JSON.parse(raw)
+    const storedModel = typeof parsed.model === "string" ? parsed.model.trim() : ""
     return {
       apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
       baseUrl: typeof parsed.baseUrl === "string" && parsed.baseUrl ? parsed.baseUrl : DEFAULT_AI_CONFIG.baseUrl,
-      model: typeof parsed.model === "string" && parsed.model ? parsed.model : DEFAULT_AI_CONFIG.model,
+      // The old default was refused by the provider. Move it to the new
+      // default; keep any other saved choice so the user can see it.
+      model:
+        storedModel && storedModel !== LEGACY_MODEL_ID ? storedModel : DEFAULT_AI_CONFIG.model,
     }
   } catch {
     return { ...DEFAULT_AI_CONFIG }

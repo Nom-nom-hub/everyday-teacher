@@ -16,9 +16,18 @@ import {
   type LearnerLevel,
   type LearnerStyle,
 } from "@/lib/ai/client-config"
+import {
+  AI_MODELS,
+  MODEL_REFUSED_MESSAGE,
+  isKnownModel,
+  isModelRefusal,
+} from "@/lib/ai/models"
 
-function friendlyTestError(raw: string, fallback: string): string {
+function friendlyTestError(raw: string, fallback: string, code?: string): string {
   const message = raw || fallback
+  if (code === "MODEL_REFUSED" || message === MODEL_REFUSED_MESSAGE || isModelRefusal(message)) {
+    return MODEL_REFUSED_MESSAGE
+  }
   if (/api key|unauthori[sz]ed|401|403/i.test(message)) {
     return "Your FreeAI key was rejected. Check the key and try again."
   }
@@ -108,7 +117,7 @@ export default function SettingsPage() {
       } else {
         setTestResult({
           ok: false,
-          message: friendlyTestError(data?.error || "", "Connection failed."),
+          message: friendlyTestError(data?.error || "", "Connection failed.", data?.code),
         })
       }
     } catch (error: any) {
@@ -211,15 +220,27 @@ export default function SettingsPage() {
                 <label htmlFor="ai-model" className="label">
                   Model
                 </label>
-                <input
+                <select
                   id="ai-model"
-                  type="text"
                   value={config.model}
                   onChange={(e) => update("model", e.target.value)}
                   className="input"
-                  placeholder={DEFAULT_AI_CONFIG.model}
                   disabled={!loaded}
-                />
+                >
+                  {!isKnownModel(config.model) && config.model && (
+                    <option value={config.model}>Saved model (may not work)</option>
+                  )}
+                  {AI_MODELS.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.name}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-2 text-[12px] leading-[1.5] text-stone">
+                  {AI_MODELS.find((model) => model.id === config.model)?.hint ??
+                    "This saved model may not work with a free key."}{" "}
+                  All choices in the list work with a free key.
+                </p>
               </div>
             </div>
           </section>

@@ -2,6 +2,8 @@ import React from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { LearningChat } from '@/components/learning-chat'
+import { saveAIConfig } from '@/lib/ai/client-config'
+import { MODEL_REFUSED_MESSAGE } from '@/lib/ai/models'
 import { collectOpenItems } from '@/lib/revision'
 import { getSession, loadSessions, saveSession, type LearningSession } from '@/lib/sessions'
 
@@ -311,5 +313,32 @@ describe('LearningChat reload and resume', () => {
     expect(getSession('s1')?.flow).toBeNull()
     expect(collectOpenItems(loadSessions())).toEqual([])
     expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('shows the refused-model line in the chat and keeps the typed message', async () => {
+    saveAIConfig({
+      apiKey: 'sk-test',
+      baseUrl: 'https://www.freeai.com/api/v1',
+      model: 'auto/reasoning:free',
+    })
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: MODEL_REFUSED_MESSAGE, code: 'MODEL_REFUSED' }),
+    })
+
+    render(<LearningChat />)
+    await screen.findByText('Try asking')
+    const input = screen.getByLabelText('What do you want to learn?') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'Teach me how to make a budget' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toBe(MODEL_REFUSED_MESSAGE)
+    )
+    expect(screen.getAllByText(MODEL_REFUSED_MESSAGE)).toHaveLength(1)
+    expect(input.value).toBe('Teach me how to make a budget')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(getSession('s1')).toBeNull()
   })
 })

@@ -18,12 +18,13 @@ import {
   type PracticeScenarioResult,
   type TeachingMode,
 } from './teaching-modes'
+import { DEFAULT_MODEL_ID, MODEL_REFUSED_MESSAGE, isModelRefusal } from './models'
 
 export { teachingModes, getTeachingModeSystemPrompt, getTeachingModeTemperature, getTeachingModeConfig }
 export type { FreeAIChatMessage, FreeAIChatCompletionResponse, PracticeScenarioResult, TeachingMode }
 
 const DEFAULT_BASE_URL = 'https://www.freeai.com/api/v1'
-const DEFAULT_MODEL = 'gpt-3.5-turbo'
+const DEFAULT_MODEL = DEFAULT_MODEL_ID
 
 export interface FreeAIRequestConfig {
   apiKey?: string
@@ -115,8 +116,14 @@ export async function freeAIChatCompletion(
       },
     }
   } catch (error: any) {
-    console.error('FreeAI API error:', error?.message)
-    throw new Error(`FreeAI API request failed: ${error?.message || 'Unknown error'}`)
+    const rawMessage = error?.message || 'Unknown error'
+    console.error('FreeAI API error:', rawMessage)
+    if (error?.code === 'model_not_free' || isModelRefusal(String(rawMessage))) {
+      const refusal = new Error(MODEL_REFUSED_MESSAGE) as Error & { code?: string }
+      refusal.code = 'MODEL_REFUSED'
+      throw refusal
+    }
+    throw new Error(`FreeAI API request failed: ${rawMessage}`)
   }
 }
 

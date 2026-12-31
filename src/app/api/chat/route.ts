@@ -5,6 +5,7 @@ import {
   type TeachingMode,
   type FreeAIChatMessage,
 } from '@/lib/ai/freeai-client'
+import { MODEL_REFUSED_MESSAGE, isModelRefusal } from '@/lib/ai/models'
 
 function readAiConfig(input: any) {
   return {
@@ -35,10 +36,14 @@ export async function POST(request: Request) {
 
     return NextResponse.json(response)
   } catch (error: any) {
-    console.error('Chat API error:', error?.message)
+    const rawMessage = error?.message || 'AI request failed'
+    console.error('Chat API error:', rawMessage)
+    if (error?.code === 'MODEL_REFUSED' || error?.code === 'model_not_free' || isModelRefusal(rawMessage)) {
+      return NextResponse.json({ error: MODEL_REFUSED_MESSAGE, code: 'MODEL_REFUSED' }, { status: 400 })
+    }
     return NextResponse.json(
-      { error: error?.message || 'AI request failed' },
-      { status: error?.message?.includes('API key') ? 400 : 500 }
+      { error: rawMessage },
+      { status: rawMessage.includes('API key') ? 400 : 500 }
     )
   }
 }
