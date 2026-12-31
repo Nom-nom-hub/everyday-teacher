@@ -5,6 +5,7 @@ import Link from "next/link"
 import { loadAIConfig, loadLearnerProfile } from "@/lib/ai/client-config"
 import { MODEL_REFUSED_MESSAGE, isModelRefusal } from "@/lib/ai/models"
 import { RichText } from "@/components/markdown"
+import { TodayCard } from "@/components/today-card"
 import { MasteryPathList, MasteryPathPanel, NODE_BAR_COLORS } from "@/components/mastery-path"
 import { ResultCard } from "@/components/result-card"
 import { splitTeacherReply } from "@/lib/learning-meta"
@@ -1641,6 +1642,7 @@ export function LearningChat() {
 
   return (
     <>
+      {ready && !hasConversation && <TodayCard />}
       {ready && !hasKey && (
         <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[14px] border border-line bg-night-2 px-4 py-2.5 text-[13px] leading-[1.5] text-cream-muted">
           <p>

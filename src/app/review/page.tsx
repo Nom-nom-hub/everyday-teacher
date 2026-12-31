@@ -151,7 +151,7 @@ export default function ReviewPage() {
           )}
         </section>
 
-        <section className="panel px-5 py-7 sm:px-8 md:px-10 md:py-9" aria-label="Saved cards">
+        <section id="saved-cards" className="panel px-5 py-7 sm:px-8 md:px-10 md:py-9" aria-label="Saved cards">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="eyebrow">Saved cards</p>

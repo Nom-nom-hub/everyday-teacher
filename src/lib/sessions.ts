@@ -129,7 +129,7 @@ export function makeSessionTitle(text: string, maxLength = 80): string {
 }
 
 export interface ReviewState {
-  [cardKey: string]: { box: number; dueAt: number }
+  [cardKey: string]: { box: number; dueAt: number; lastReviewedAt?: number }
 }
 
 const STORAGE_KEY = "everyday-teacher:sessions"
@@ -469,7 +469,7 @@ export function recordReview(card: Flashcard, result: "got" | "again", state: Re
 
   const next: ReviewState = {
     ...state,
-    [key]: { box, dueAt },
+    [key]: { box, dueAt, lastReviewedAt: now },
   }
   saveReviewState(next)
   return next

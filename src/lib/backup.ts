@@ -52,7 +52,14 @@ function cleanReviewState(input: ReviewState): ReviewState {
       typeof value.dueAt === "number" &&
       Number.isFinite(value.dueAt)
     ) {
-      next[key] = { box: value.box, dueAt: value.dueAt }
+      const entry: { box: number; dueAt: number; lastReviewedAt?: number } = {
+        box: value.box,
+        dueAt: value.dueAt,
+      }
+      if (typeof value.lastReviewedAt === "number" && Number.isFinite(value.lastReviewedAt)) {
+        entry.lastReviewedAt = value.lastReviewedAt
+      }
+      next[key] = entry
     }
   })
   return next
@@ -201,7 +208,19 @@ function parseReviewState(raw: any): ReviewState | string {
     ) {
       return "The file has a damaged review state."
     }
-    state[key] = { box: (value as any).box, dueAt: (value as any).dueAt }
+    const lastReviewedAt = (value as any).lastReviewedAt
+    if (
+      lastReviewedAt !== undefined &&
+      (typeof lastReviewedAt !== "number" || !Number.isFinite(lastReviewedAt))
+    ) {
+      return "The file has a damaged review state."
+    }
+    const entry: { box: number; dueAt: number; lastReviewedAt?: number } = {
+      box: (value as any).box,
+      dueAt: (value as any).dueAt,
+    }
+    if (typeof lastReviewedAt === "number") entry.lastReviewedAt = lastReviewedAt
+    state[key] = entry
   }
   return state
 }
