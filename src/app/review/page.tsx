@@ -216,37 +216,50 @@ export default function ReviewPage() {
                 <div className="h-full rounded-full bg-cream transition-all" style={{ width: `${progress}%` }} />
               </div>
 
-              <button
-                type="button"
-                onClick={() => setRevealed((r) => !r)}
-                aria-label={revealed ? "Hide answer" : "Reveal answer"}
-                className="flex min-h-[220px] w-full flex-col items-center justify-center rounded-[20px] border border-line bg-night-2 px-6 py-8 text-center transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
-              >
-                <span className="eyebrow mb-3">{revealed ? "Answer" : "Question"}</span>
-                <span className="break-words text-[22px] leading-snug text-cream md:text-[24px]">
-                  {revealed ? current?.a : current?.q}
-                </span>
-                {!revealed && (
-                  <span className="mt-5 text-[13px] text-stone-dark">
-                    Think of the answer, then open it to check
-                  </span>
+              <div className="rounded-[20px] border border-line bg-night-2 px-6 py-7 md:py-8">
+                <p className="eyebrow mb-3 text-center">Question</p>
+                <p className="break-words text-center text-[22px] leading-snug text-cream md:text-[24px]">
+                  {current?.q}
+                </p>
+                {revealed ? (
+                  <>
+                    <div className="my-5 h-px w-full bg-line" aria-hidden="true" />
+                    <p className="eyebrow mb-2">Answer</p>
+                    <p className="break-words text-[18px] leading-[1.55] text-cream-muted md:text-[19px]">
+                      {current?.a}
+                    </p>
+                    <div className="mt-6 flex flex-wrap justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => answer("again")}
+                        className="btn-secondary min-h-[44px] px-5 text-[14px]"
+                      >
+                        Again
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => answer("got")}
+                        className="btn-primary min-h-[44px] px-5 text-[14px]"
+                      >
+                        Got it
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="mt-5 flex flex-col items-center gap-2">
+                    <p className="text-[13px] text-stone-dark">
+                      Think of the answer, then open it to check
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setRevealed(true)}
+                      className="btn-primary min-h-[44px] px-5 text-[14px]"
+                    >
+                      Show answer
+                    </button>
+                  </div>
                 )}
-              </button>
-
-              {revealed ? (
-                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                  <button type="button" onClick={() => answer("again")} className="btn-secondary flex-1">
-                    Again
-                  </button>
-                  <button type="button" onClick={() => answer("got")} className="btn-primary flex-1">
-                    Got it
-                  </button>
-                </div>
-              ) : (
-                <button type="button" onClick={() => setRevealed(true)} className="btn-primary mt-4 w-full">
-                  Show answer
-                </button>
-              )}
+              </div>
             </div>
           )}
         </section>
