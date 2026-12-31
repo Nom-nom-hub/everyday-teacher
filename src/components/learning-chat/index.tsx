@@ -8,7 +8,24 @@ import { RichText } from "@/components/markdown"
 import { TodayCard } from "@/components/today-card"
 import { MasteryPathList, MasteryPathPanel, NODE_BAR_COLORS } from "@/components/mastery-path"
 import { ResultCard } from "@/components/result-card"
+import { LessonDiagramView } from "@/components/lesson-diagram"
+import { LessonPathHeader } from "@/components/lesson-path"
+import { QuickCheckCard } from "@/components/quick-check"
 import { splitTeacherReply } from "@/lib/learning-meta"
+import {
+  latestCheckTask,
+  nextStuckAction,
+  quickCheckPending,
+  reteachCount,
+  splitNodeInState,
+} from "@/lib/lesson"
+import {
+  SLOW_AFTER_MS,
+  STAGE_LINES,
+  STILL_WORKING_LINE,
+  readStreamLines,
+  visibleStreamText,
+} from "@/lib/stream"
 import {
   buildPathFirstTurn,
   canStartPath,
@@ -96,6 +113,8 @@ const SUGGESTIONS = [
   "How do I spot an online scam?",
 ]
 
+const STARTER_GOALS = ["budgeting basics", "read a payslip", "prepare for an interview"]
+
 const QUICK_ACTIONS = [
   { label: "Quiz me", prompt: "Quiz me on what we have covered so far. Ask one question at a time." },
   { label: "Example", prompt: "Give me a concrete everyday example of the last idea." },
@@ -143,10 +162,38 @@ interface TeachBackAnswerPayload {
   more: boolean
 }
 
+interface LastMistakePayload {
+  nodeIndex: number
+  nodeTitle: string
+  result: string
+  answer: string
+  reasoning: string
+}
+
+interface StuckPayload {
+  nodeIndex: number
+  nodeTitle: string
+  round: number
+}
+
+interface SplitNodePayload {
+  nodeIndex: number
+  nodeTitle: string
+}
+
 interface RequestOptions {
   resume?: boolean
   checkResult?: CheckResultPayload
   nextMove?: NextMoveId
+  stuck?: StuckPayload
+  splitNode?: SplitNodePayload
+  lastMistake?: LastMistakePayload
+  checkStage?: { stage: "answer" | "reasoning"; nodeIndex: number }
+  // The stage line shown once text starts arriving (e.g. writing vs checking).
+  streamStage?: string
+  // Lesson-only fields the app adds to the saved turn meta.
+  injectMeta?: { reteach?: { nodeIndex: number; round: number } }
+  preserveNodes?: boolean
   revisionCase?: RevisionCasePayload
   milestonePrep?: { nodes: MilestoneNodePayload[] }
   milestoneDefense?: MilestoneDefensePayload
@@ -172,7 +219,10 @@ export function LearningChat() {
   const [evidence, setEvidence] = useState<EvidenceRecord[]>([])
   const [input, setInput] = useState("")
   const [isLoading, setIsLoading] = useState(false)
-  const [loadingLabel, setLoadingLabel] = useState("Working…")
+  const [stageLine, setStageLine] = useState<string>(STAGE_LINES.readingAnswer)
+  const [streamText, setStreamText] = useState("")
+  const [slowWaiting, setSlowWaiting] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [hasKey, setHasKey] = useState(false)
   const [flow, setFlow] = useState<LearningFlow | null>(null)
@@ -210,6 +260,8 @@ export function LearningChat() {
   const [pathText, setPathText] = useState("")
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const streamTextRef = useRef("")
   const sourceFileRef = useRef<HTMLInputElement>(null)
   const pathFileRef = useRef<HTMLInputElement>(null)
   const sourcesRef = useRef<SourceDoc[]>([])
@@ -294,6 +346,18 @@ export function LearningChat() {
     autoReadRef.current = last
     speakText(last, turn.content)
   }, [turns, isLoading, ready, readAloud, voiceOk, speakText])
+
+  // After 20 seconds with nothing arrived, say so plainly and show Stop.
+  useEffect(() => {
+    if (!isLoading) {
+      setSlowWaiting(false)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      if (!streamTextRef.current) setSlowWaiting(true)
+    }, SLOW_AFTER_MS)
+    return () => window.clearTimeout(timer)
+  }, [isLoading])
 
   // Moving to another page or topic stops the voice.
   useEffect(() => {
@@ -583,6 +647,10 @@ export function LearningChat() {
     setEvidence([])
     setInput("")
     setError(null)
+    setNotice(null)
+    setStreamText("")
+    setSlowWaiting(false)
+    abortRef.current?.abort()
     setFlow(null)
     setReturnDueAt(null)
     setMasteredAt(null)
@@ -712,45 +780,119 @@ export function LearningChat() {
     stateForRequest: LessonState,
     options: RequestOptions = {}
   ): Promise<string> => {
-    const res = await fetch("/api/advisor", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages: history.map(({ role, content }) => ({ role, content })),
-        resume: options.resume === true,
-        checkResult: options.checkResult,
-        nextMove: options.nextMove,
-        revisionCase: options.revisionCase,
-        milestonePrep: options.milestonePrep,
-        milestoneDefense: options.milestoneDefense,
-        teachBackStart: options.teachBackStart,
-        teachBackAnswer: options.teachBackAnswer,
-        sources:
-          options.milestonePrep ||
-          options.milestoneDefense ||
-          options.teachBackStart ||
-          options.teachBackAnswer
-            ? []
-            : buildSourcesPayload(sourcesRef.current),
-        mastery: buildMasteryPayload(stateForRequest),
-        aiConfig: loadAIConfig(),
-        profile: loadLearnerProfile(),
-      }),
-    })
-    let data: any = null
+    const controller = new AbortController()
+    abortRef.current = controller
+    streamTextRef.current = ""
+    setStreamText("")
+    setSlowWaiting(false)
     try {
-      data = await res.json()
-    } catch {
-      data = null
-    }
-    if (!res.ok) {
-      const requestError = new Error(data?.error || `Request failed (${res.status})`) as Error & {
-        code?: string
+      const res = await fetch("/api/advisor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          messages: history.map(({ role, content }) => ({ role, content })),
+          stream: true,
+          resume: options.resume === true,
+          checkResult: options.checkResult,
+          nextMove: options.nextMove,
+          stuck: options.stuck,
+          splitNode: options.splitNode,
+          lastMistake: options.lastMistake,
+          checkStage: options.checkStage,
+          revisionCase: options.revisionCase,
+          milestonePrep: options.milestonePrep,
+          milestoneDefense: options.milestoneDefense,
+          teachBackStart: options.teachBackStart,
+          teachBackAnswer: options.teachBackAnswer,
+          sources:
+            options.milestonePrep ||
+            options.milestoneDefense ||
+            options.teachBackStart ||
+            options.teachBackAnswer
+              ? []
+              : buildSourcesPayload(sourcesRef.current),
+          mastery: buildMasteryPayload(stateForRequest),
+          aiConfig: loadAIConfig(),
+          profile: loadLearnerProfile(),
+        }),
+      })
+
+      const contentType = res.headers?.get?.("content-type") || ""
+      if (!res.ok) {
+        let data: any = null
+        try {
+          data = await res.json()
+        } catch {
+          data = null
+        }
+        const requestError = new Error(data?.error || `Request failed (${res.status})`) as Error & {
+          code?: string
+        }
+        requestError.code = typeof data?.code === "string" ? data.code : undefined
+        throw requestError
       }
-      requestError.code = typeof data?.code === "string" ? data.code : undefined
-      throw requestError
+
+      // Streaming replies arrive as server-sent events. A plain JSON reply
+      // (older servers and fetch mocks) still works below.
+      if (contentType.includes("text/event-stream") && res.body?.getReader) {
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let raw = ""
+        let buffer = ""
+        let stageSet = false
+        const handleEvents = (events: { delta?: string; done?: boolean; error?: string; code?: string }[]) => {
+          for (const event of events) {
+            if (typeof event.delta === "string" && event.delta) {
+              raw += event.delta
+              if (!stageSet && options.streamStage) {
+                stageSet = true
+                setStageLine(options.streamStage)
+              }
+              const visible = visibleStreamText(raw)
+              streamTextRef.current = visible
+              setStreamText(visible)
+              setSlowWaiting(false)
+            } else if (event.error) {
+              const streamError = new Error(event.error) as Error & { code?: string }
+              streamError.code = event.code
+              throw streamError
+            }
+          }
+        }
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const { events, rest } = readStreamLines(buffer)
+          buffer = rest
+          handleEvents(events)
+        }
+        buffer += decoder.decode()
+        if (buffer.trim()) {
+          const { events } = readStreamLines(`${buffer}\n`)
+          handleEvents(events)
+        }
+        if (!raw) throw new Error("Empty reply")
+        return raw
+      }
+
+      let data: any = null
+      try {
+        data = await res.json()
+      } catch {
+        data = null
+      }
+      return data?.choices?.[0]?.message?.content || ""
+    } finally {
+      abortRef.current = null
+      streamTextRef.current = ""
+      setStreamText("")
     }
-    return data?.choices?.[0]?.message?.content || ""
+  }
+
+  const stopReply = () => {
+    abortRef.current?.abort()
   }
 
   const describeError = (err: any) => {
@@ -783,9 +925,12 @@ export function LearningChat() {
       allowResult?: boolean
       flow?: LearningFlow | null
       returnDueAt?: number | null
+      injectMeta?: Partial<NonNullable<ChatTurn["meta"]>>
+      preserveNodes?: boolean
     } = {}
   ) => {
     let { text, meta } = splitTeacherReply(raw)
+    if (options.injectMeta) meta = { ...meta, ...options.injectMeta }
 
     // A result only counts after the learner has picked a confidence.
     // If the teacher tries to judge early, keep the check open and hide it.
@@ -810,7 +955,10 @@ export function LearningChat() {
     }
 
     const nextTurns: ChatTurn[] = [...historyBefore, { role: "assistant", content: text, meta }]
-    const nextState = carriedDoneFlag(deriveState(nextTurns), baseState)
+    let nextState = carriedDoneFlag(deriveState(nextTurns), baseState)
+    if (options.preserveNodes) {
+      nextState = { ...nextState, nodes: baseState.nodes, mastered: baseState.mastered }
+    }
 
     let nextEvidence = evidenceBase
     if (isResultWord(meta.resultWord)) {
@@ -863,10 +1011,13 @@ export function LearningChat() {
   ) => {
     if (session.messages.length === 0) return
     setIsLoading(true)
-    setLoadingLabel("Picking up where you left off…")
+    setStageLine(STAGE_LINES.readingAnswer)
     setError(null)
     try {
-      const raw = await requestReply(session.messages, baseState, { resume: true })
+      const raw = await requestReply(session.messages, baseState, {
+        resume: true,
+        streamStage: STAGE_LINES.writingExplanation,
+      })
       if (resumedForSessionRef.current !== session.id) return
       applyReply(session.messages, raw, baseState, session.id, evidenceBase, {
         resumeDone: true,
@@ -916,11 +1067,13 @@ export function LearningChat() {
     setFlow(caseFlow)
     setReturnDueAt(dueAt)
     setIsLoading(true)
-    setLoadingLabel("Writing a fresh case…")
+    setNotice(null)
+    setStageLine(STAGE_LINES.readingAnswer)
     persist(sessionId, history, lessonState, nextEvidence, { flow: caseFlow, returnDueAt: dueAt })
 
     try {
       const raw = await requestReply(history, lessonState, {
+        streamStage: STAGE_LINES.writingExplanation,
         revisionCase: {
           nodeIndex,
           nodeTitle: node.title,
@@ -933,13 +1086,17 @@ export function LearningChat() {
         returnDueAt: dueAt,
       })
     } catch (err: any) {
-      setError(describeError(err))
-      setTurns(turns)
-      setEvidence(evidence)
-      setFlow(flow)
-      setReturnDueAt(returnDueAt)
-      setInput(text)
-      persist(sessionId, turns, lessonState, evidence, { flow, returnDueAt })
+      if (err?.name === "AbortError") {
+        setNotice("Stopped. Your message is still here.")
+      } else {
+        setError(describeError(err))
+        setTurns(turns)
+        setEvidence(evidence)
+        setFlow(flow)
+        setReturnDueAt(returnDueAt)
+        setInput(text)
+        persist(sessionId, turns, lessonState, evidence, { flow, returnDueAt })
+      }
     } finally {
       setIsLoading(false)
     }
@@ -950,9 +1107,10 @@ export function LearningChat() {
     if (!milestoneAvailable({ nodes: lessonState.nodes, mastered: lessonState.mastered })) return
     setError(null)
     setIsLoading(true)
-    setLoadingLabel("Preparing your milestone…")
+    setStageLine(STAGE_LINES.makingPath)
     try {
       const raw = await requestReply(turns, lessonState, {
+        streamStage: STAGE_LINES.makingPath,
         milestonePrep: {
           nodes: lessonState.nodes.map((node, index) => ({ index, title: node.title })),
         },
@@ -983,9 +1141,10 @@ export function LearningChat() {
 
     setError(null)
     setIsLoading(true)
-    setLoadingLabel("Reading your defense…")
+    setStageLine(STAGE_LINES.checkingReasoning)
     try {
       const raw = await requestReply(turns, lessonState, {
+        streamStage: STAGE_LINES.checkingReasoning,
         milestoneDefense: {
           topicTitle: turns.find((turn) => turn.role === "user")
             ? makeSessionTitle(turns.find((turn) => turn.role === "user")!.content)
@@ -1066,10 +1225,11 @@ export function LearningChat() {
     if (nodeIndex < 0) return
     setError(null)
     setIsLoading(true)
-    setLoadingLabel("The beginner is thinking…")
+    setStageLine(STAGE_LINES.writingExplanation)
     const initial = startTeachBackState(node, Date.now())
     try {
       const raw = await requestReply(turns, lessonState, {
+        streamStage: STAGE_LINES.writingExplanation,
         teachBackStart: { nodeIndex, nodeTitle: node.title },
       })
       const { text } = splitTeacherReply(raw)
@@ -1107,9 +1267,10 @@ export function LearningChat() {
     setTurns(history)
     setInput("")
     setIsLoading(true)
-    setLoadingLabel(more ? "The beginner is thinking…" : "Writing the honest note…")
+    setStageLine(more ? STAGE_LINES.readingAnswer : STAGE_LINES.checkingReasoning)
     try {
       const raw = await requestReply(history, lessonState, {
+        streamStage: more ? STAGE_LINES.writingExplanation : STAGE_LINES.checkingReasoning,
         teachBackAnswer: {
           nodeIndex,
           nodeTitle: teachBack.nodeTitle,
@@ -1193,6 +1354,88 @@ export function LearningChat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, startMilestoneRequested, isLoading, milestone, teachBack, lessonState])
 
+  const lastMistakeFor = (
+    state: LessonState,
+    nodeIndex: number | null,
+    extra?: { result?: string; answer?: string; reasoning?: string }
+  ): LastMistakePayload | undefined => {
+    if (nodeIndex === null || !state.nodes[nodeIndex]) return undefined
+    const node = state.nodes[nodeIndex]
+    const record = [...evidence].reverse().find((e) => e.nodeId === node.id && e.result)
+    const result = extra?.result || record?.result || node.lastResult
+    if (!result || result === "Solid") return undefined
+    const answer = extra?.answer ?? record?.answer ?? ""
+    const reasoning = extra?.reasoning ?? record?.reasoning ?? ""
+    if (!answer && !reasoning) return undefined
+    return { nodeIndex, nodeTitle: node.title, result, answer, reasoning }
+  }
+
+  const answerQuickCheck = (turnIndex: number, choice: number) => {
+    if (isLoading) return
+    const turn = turns[turnIndex]
+    if (!turn?.meta?.quickCheck || typeof turn.meta.quickCheckChoice === "number") return
+    const nextTurns = turns.map((item, index) =>
+      index === turnIndex
+        ? { ...item, meta: { ...item.meta!, quickCheckChoice: choice } }
+        : item
+    )
+    setTurns(nextTurns)
+    persist(sessionId, nextTurns, lessonState, evidence)
+  }
+
+  const pressStuck = async (nodeIndex: number) => {
+    if (isLoading || flow || milestone || teachBack || lessonState.phase === "result") return
+    const node = lessonState.nodes[nodeIndex]
+    if (!node) return
+    const action = nextStuckAction(turns, nodeIndex)
+    setError(null)
+    setNotice(null)
+    const label = action === "split" ? "Split this node into two smaller nodes." : "I'm stuck."
+    const userTurn: ChatTurn = { role: "user", content: label }
+    const history: ChatTurn[] = [...turns, userTurn]
+    setTurns(history)
+    setIsLoading(true)
+    try {
+      if (action === "split") {
+        setStageLine(STAGE_LINES.makingPath)
+        const raw = await requestReply(history, lessonState, {
+          splitNode: { nodeIndex, nodeTitle: node.title },
+          streamStage: STAGE_LINES.writingExplanation,
+        })
+        const { meta } = splitTeacherReply(raw)
+        const titles: [string, string] =
+          meta.splitTitles && meta.splitTitles.length === 2
+            ? [meta.splitTitles[0], meta.splitTitles[1]]
+            : [`${node.title}: the basics`, `${node.title}: practice`]
+        const splitState = splitNodeInState(lessonState, nodeIndex, titles)
+        applyReply(history, raw, splitState, sessionId, evidence, {
+          preserveNodes: true,
+          injectMeta: { splitTitles: titles },
+        })
+      } else {
+        const round = reteachCount(turns, nodeIndex) + 1
+        setStageLine(STAGE_LINES.writingExplanation)
+        const raw = await requestReply(history, lessonState, {
+          stuck: { nodeIndex, nodeTitle: node.title, round },
+          streamStage: STAGE_LINES.writingExplanation,
+        })
+        setStageLine(STAGE_LINES.makingPath)
+        applyReply(history, raw, lessonState, sessionId, evidence, {
+          injectMeta: { reteach: { nodeIndex, round } },
+        })
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        setNotice("Stopped. Your message is still here.")
+      } else {
+        setError(describeError(err))
+        setTurns(turns)
+      }
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
   const send = async (
     rawText: string,
     options: { visibleText?: string; nextMove?: NextMoveId } = {}
@@ -1213,6 +1456,7 @@ export function LearningChat() {
     }
 
     setError(null)
+    setNotice(null)
     const checkBefore = getCheckProgress(turns)
     const userTurn: ChatTurn = { role: "user", content: options.visibleText ?? text }
     const history: ChatTurn[] = [...turns, userTurn]
@@ -1220,29 +1464,42 @@ export function LearningChat() {
     setInput("")
     setIsLoading(true)
 
+    const lastMistake =
+      !checkBefore.open && (options.nextMove || lessonState.phase === "teach")
+        ? lastMistakeFor(lessonState, currentIndex ?? lessonState.checkNode ?? null)
+        : undefined
+
     if (options.nextMove) {
-      const nextMoveLabels: Record<NextMoveId, string> = {
-        another_way: "Finding another way in…",
-        worked_example: "Working through an example…",
-        try_again: "Writing a fresh case…",
-        next_node: "Preparing the next node…",
-      }
-      setLoadingLabel(nextMoveLabels[options.nextMove])
-    } else if (checkBefore.open && checkBefore.stage === "answer") {
-      setLoadingLabel("Reading your answer…")
-    } else if (checkBefore.open && checkBefore.stage === "reasoning") {
-      setLoadingLabel("Reading your reasoning…")
+      setStageLine(STAGE_LINES.writingExplanation)
+    } else if (checkBefore.open) {
+      setStageLine(STAGE_LINES.readingAnswer)
+    } else if (hasConversation) {
+      setStageLine(STAGE_LINES.readingAnswer)
     } else {
-      setLoadingLabel("Teacher is thinking…")
+      setStageLine(STAGE_LINES.writingExplanation)
     }
 
     try {
-      const raw = await requestReply(history, lessonState, { nextMove: options.nextMove })
+      const raw = await requestReply(history, lessonState, {
+        nextMove: options.nextMove,
+        lastMistake,
+        checkStage:
+          checkBefore.open &&
+          (checkBefore.stage === "answer" || checkBefore.stage === "reasoning")
+            ? { stage: checkBefore.stage, nodeIndex: checkBefore.nodeIndex ?? 0 }
+            : undefined,
+        streamStage: STAGE_LINES.writingExplanation,
+      })
+      setStageLine(STAGE_LINES.makingPath)
       applyReply(history, raw, lessonState, sessionId, evidence)
     } catch (err: any) {
-      setError(describeError(err))
-      setTurns((prev) => prev.slice(0, -1))
-      if (!options.nextMove) setInput(text)
+      if (err?.name === "AbortError") {
+        setNotice("Stopped. Your message is still here.")
+      } else {
+        setError(describeError(err))
+        setTurns((prev) => prev.slice(0, -1))
+        if (!options.nextMove) setInput(text)
+      }
     } finally {
       setIsLoading(false)
     }
@@ -1257,6 +1514,7 @@ export function LearningChat() {
     }
 
     setError(null)
+    setNotice(null)
     const node = lessonState.nodes[submission.nodeIndex]
     const process = `Typed in the chat · ${countWords(submission.answer)} word answer, ${countWords(
       submission.reasoning
@@ -1280,10 +1538,11 @@ export function LearningChat() {
     setEvidence(nextEvidence)
     setReturnDueAt(dueAt)
     setIsLoading(true)
-    setLoadingLabel("Marking your evidence…")
+    setStageLine(STAGE_LINES.checkingReasoning)
 
     try {
       const raw = await requestReply(history, lessonState, {
+        streamStage: STAGE_LINES.checkingReasoning,
         checkResult: {
           nodeIndex: submission.nodeIndex,
           answer: submission.answer,
@@ -1291,15 +1550,20 @@ export function LearningChat() {
           confidence: submission.confidence,
         },
       })
+      setStageLine(STAGE_LINES.makingPath)
       applyReply(history, raw, lessonState, sessionId, nextEvidence, {
         allowResult: true,
         returnDueAt: dueAt,
       })
     } catch (err: any) {
-      setError(describeError(err))
-      setTurns((prev) => prev.slice(0, -1))
-      setEvidence(evidence)
-      setReturnDueAt(returnDueAt)
+      if (err?.name === "AbortError") {
+        setNotice("Stopped. Your message is still here.")
+      } else {
+        setError(describeError(err))
+        setTurns((prev) => prev.slice(0, -1))
+        setEvidence(evidence)
+        setReturnDueAt(returnDueAt)
+      }
     } finally {
       setIsLoading(false)
     }
@@ -1311,15 +1575,17 @@ export function LearningChat() {
     if (last.role !== "assistant") return
 
     setError(null)
+    setNotice(null)
     const history = turns.slice(0, -1)
     const baseState = carriedDoneFlag(deriveState(history), lessonState)
     const lastUser = history[history.length - 1]
-    let options: RequestOptions = {}
+    let options: RequestOptions = { streamStage: STAGE_LINES.writingExplanation }
     if (lastUser?.role === "user" && /^Confidence:\s*/i.test(lastUser.content)) {
       const rec = evidence[evidence.length - 1]
       if (rec) {
         const nodeIndex = baseState.nodes.findIndex((n) => n.id === rec.nodeId)
         options = {
+          ...options,
           checkResult: {
             nodeIndex: nodeIndex >= 0 ? nodeIndex : baseState.checkNode ?? 0,
             answer: rec.answer,
@@ -1336,13 +1602,17 @@ export function LearningChat() {
 
     setTurns(history)
     setIsLoading(true)
-    setLoadingLabel("Rewriting the last reply…")
+    setStageLine(STAGE_LINES.writingExplanation)
     try {
       const raw = await requestReply(history, baseState, options)
       applyReply(history, raw, baseState, sessionId, evidence, { allowResult })
     } catch (err: any) {
-      setError(describeError(err))
-      setTurns(turns)
+      if (err?.name === "AbortError") {
+        setNotice("Stopped. Your message is still here.")
+      } else {
+        setError(describeError(err))
+        setTurns(turns)
+      }
     } finally {
       setIsLoading(false)
     }
@@ -1584,7 +1854,15 @@ export function LearningChat() {
   }
 
   const check = getCheckProgress(turns)
-  const composerLocked = check.open && check.stage === "confidence"
+  const pendingQuickIndex = (() => {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const turn = turns[i]
+      if (turn.role === "assistant") return quickCheckPending(turn.meta) ? i : -1
+    }
+    return -1
+  })()
+  const pendingQuick = pendingQuickIndex >= 0
+  const composerLocked = (check.open && check.stage === "confidence") || pendingQuick
   const flowExplain = Boolean(flow && flow.stage === "explain")
   const milestoneReady = milestoneAvailable({ nodes: lessonState.nodes, mastered: lessonState.mastered })
   const activeMilestoneTask = milestone ? currentMilestoneTask(milestone) : null
@@ -1595,6 +1873,26 @@ export function LearningChat() {
   const currentNode = currentIndex !== null ? lessonState.nodes[currentIndex] : null
   const solid = masteredCount(lessonState.nodes)
   const shaky = shakyCount(lessonState.nodes)
+
+  // The latest lesson turn carries the I'm stuck button, its re-teach count,
+  // and the split offer after two re-teaches.
+  let lastLessonIndex = -1
+  let lastLessonNodeIndex = currentIndex ?? lessonState.checkNode ?? 0
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]
+    if (
+      turn.role === "assistant" &&
+      (turn.meta?.quickCheck || turn.meta?.checkTask) &&
+      turn.meta.flow !== "teach_back" &&
+      turn.meta.flow !== "milestone"
+    ) {
+      lastLessonIndex = i
+      if (typeof turn.meta.checkNode === "number") lastLessonNodeIndex = turn.meta.checkNode
+      break
+    }
+  }
+  const evidenceTask = latestCheckTask(turns)
+  const stuckAction = nextStuckAction(turns, lastLessonNodeIndex)
 
   // The latest result reply renders as an evidence card instead of a bubble.
   let resultTurnIndex = -1
@@ -1632,6 +1930,8 @@ export function LearningChat() {
         ? flow.kind === "return"
           ? "Type what you would change, and why..."
           : "Explain it in your own words..."
+        : pendingQuick
+          ? "Pick an answer in the quick check above."
         : composerLocked
           ? "Pick your confidence above."
           : check.open && check.stage === "answer"
@@ -1694,29 +1994,13 @@ export function LearningChat() {
             )}
           </div>
 
-          {/* Phone: compact path bar + map sheet */}
+          {/* The path: current node large, the one before and after small. */}
           {hasNodes && (
-            <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3 lg:hidden">
-              <div className="min-w-0 flex-1">
-                <p className="tabular text-[12px] text-stone">
-                  {currentIndex !== null
-                    ? `Node ${currentIndex + 1} of ${lessonState.nodes.length}`
-                    : `All ${lessonState.nodes.length} nodes`}{" "}
-                  · {solid} solid{shaky > 0 ? ` · ${shaky} shaky` : ""}
-                </p>
-                <p className="mt-0.5 truncate text-[14px] text-cream">
-                  {currentNode ? currentNode.title : "Every node is solid."}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMapOpen(true)}
-                className="btn-secondary shrink-0 px-4 text-[13px]"
-                aria-haspopup="dialog"
-              >
-                Map
-              </button>
-            </div>
+            <LessonPathHeader
+              nodes={lessonState.nodes}
+              currentIndex={currentIndex}
+              onOpenMap={() => setMapOpen(true)}
+            />
           )}
 
           {/* Transcript */}
@@ -1839,16 +2123,93 @@ export function LearningChat() {
                   </div>
                   <div className="rounded-[18px] rounded-bl-[6px] bg-night-2 px-4 py-3.5">
                     <RichText text={turn.content} />
+                    {turn.meta?.diagram && <LessonDiagramView diagram={turn.meta.diagram} />}
+                    {turn.meta?.quickCheck && (
+                      <div className="mt-4">
+                        <QuickCheckCard
+                          quickCheck={turn.meta.quickCheck}
+                          choice={turn.meta.quickCheckChoice}
+                          disabled={isLoading}
+                          onChoose={(choice) => answerQuickCheck(index, choice)}
+                        />
+                      </div>
+                    )}
+                    {index === lastLessonIndex &&
+                      !isLoading &&
+                      !flow &&
+                      !milestone &&
+                      !teachBack &&
+                      lessonState.phase !== "result" && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          {stuckAction === "reteach" ? (
+                            <button
+                              type="button"
+                              onClick={() => void pressStuck(lastLessonNodeIndex)}
+                              className="btn-secondary min-h-[44px] px-4 text-[13px]"
+                            >
+                              I&apos;m stuck
+                            </button>
+                          ) : (
+                            <>
+                              <span className="text-[13px] leading-[1.5] text-stone">
+                                We tried this two ways (for now). Split it into two smaller nodes?
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void pressStuck(lastLessonNodeIndex)}
+                                className="btn-primary min-h-[44px] px-4 text-[13px]"
+                              >
+                                Split into two smaller nodes
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
                   </div>
                 </div>
               )
             })}
 
-            {isLoading && (
-              <div role="status" aria-live="polite" className="flex items-center gap-2.5 py-1 text-[14px] text-stone">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cream/70" aria-hidden="true" />
-                <span>{loadingLabel}</span>
+            {isLoading && streamText && (
+              <div className="max-w-[95%]">
+                <div className="mb-1 flex items-center gap-2">
+                  <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-stone">
+                    Teacher
+                  </span>
+                  {stageLine && <span className="text-[11px] text-stone">{stageLine}</span>}
+                </div>
+                <div className="rounded-[18px] rounded-bl-[6px] bg-night-2 px-4 py-3.5">
+                  <RichText text={streamText} />
+                </div>
               </div>
+            )}
+
+            {isLoading && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-wrap items-center gap-x-3 gap-y-2 py-1 text-[14px] text-stone"
+              >
+                <span>{stageLine}</span>
+                {slowWaiting && !streamText && (
+                  <>
+                    <span>{STILL_WORKING_LINE}</span>
+                    <button
+                      type="button"
+                      onClick={stopReply}
+                      className="btn-secondary min-h-[44px] px-4 text-[13px]"
+                    >
+                      Stop
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {notice && !isLoading && (
+              <p role="status" className="py-1 text-[13px] leading-[1.5] text-stone">
+                {notice}
+              </p>
             )}
 
             {error === MODEL_REFUSED_MESSAGE && (
@@ -2002,10 +2363,18 @@ export function LearningChat() {
                   )}
                 </div>
 
+                {evidenceTask && (
+                  <p className="mt-2 rounded-[12px] border border-line bg-night px-3 py-2.5 text-[15px] leading-[1.55] text-cream">
+                    {evidenceTask}
+                  </p>
+                )}
+
                 {check.stage === "answer" && (
                   <>
                     <p className="mt-2 text-[14px] leading-[1.55] text-cream-muted">
-                      Answer the task in the chat, in your own words.
+                      {evidenceTask
+                        ? "Answer the task above in the chat, in your own words."
+                        : "Answer the task in the chat, in your own words."}
                     </p>
                     <p className="mt-2 text-[12px] leading-[1.5] text-stone">
                       Then explain your reasoning, and pick how sure you are.
@@ -2049,6 +2418,7 @@ export function LearningChat() {
           {/* Quick actions */}
           {hasConversation &&
             !check.open &&
+            !pendingQuick &&
             !flow &&
             !milestone &&
             !teachBack &&
@@ -2151,6 +2521,24 @@ export function LearningChat() {
                 Send
               </button>
             </div>
+            {!hasConversation && ready && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                {STARTER_GOALS.map((goal) => (
+                  <button
+                    key={goal}
+                    type="button"
+                    onClick={() => {
+                      setInput(goal)
+                      inputRef.current?.focus()
+                    }}
+                    disabled={isLoading}
+                    className="min-h-[36px] px-0.5 text-[13px] text-stone underline decoration-line-strong underline-offset-4 transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream disabled:opacity-40"
+                  >
+                    {goal}
+                  </button>
+                ))}
+              </div>
+            )}
           </form>
         </section>
 

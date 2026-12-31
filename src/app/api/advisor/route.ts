@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server'
-import { freeAIChatCompletion, type FreeAIChatMessage } from '@/lib/ai/freeai-client'
+import {
+  freeAIChatCompletion,
+  freeAIStreamChatCompletion,
+  type FreeAIChatMessage,
+} from '@/lib/ai/freeai-client'
 import { TEACHER_SYSTEM_PROMPT } from '@/lib/ai/teacher-prompt'
 import { MODEL_REFUSED_MESSAGE, isModelRefusal } from '@/lib/ai/models'
 import { isConfidence, isNextMoveId } from '@/lib/mastery'
@@ -113,7 +117,61 @@ const NEXT_MOVE_INSTRUCTIONS: Record<string, string> = {
   try_again:
     'The learner chose "Show your thinking again". Do not explain the idea again. Give one fresh short check task for the same node now and set phase check with checkNode.',
   next_node:
-    'The learner chose "Next node". Move on to the next node that is not mastered. If the previous node is still shaky, respect the choice and leave it open for Review. Teach the next node in one short turn, mark it learning, and give one short fresh check task with phase check and checkNode.',
+    'The learner chose "Next node". Move on to the next node that is not mastered. If the previous node is still shaky, respect the choice and leave it open for Review. Teach the next node with the full lesson format from the system prompt: 150 to 250 words, an opening line tied to what they know, one idea explained plainly, one worked example with real details, a diagram in hidden meta when the idea has parts, steps, or a comparison, a quickCheck (2 or 3 options) and checkTask in hidden meta, phase check with checkNode. Mark the node learning. Do not write the quick check options or the task in the visible reply.',
+}
+
+function readStuck(input: any): string | null {
+  if (!input || typeof input !== 'object') return null
+  const nodeIndex =
+    typeof input.nodeIndex === 'number' && Number.isInteger(input.nodeIndex) && input.nodeIndex >= 0
+      ? input.nodeIndex
+      : 0
+  const title = typeof input.nodeTitle === 'string' ? input.nodeTitle.trim().slice(0, 160) : ''
+  const round = input.round === 2 ? 2 : 1
+  const label = title ? ` ("${title}")` : ''
+  return `[The learner pressed "I'm stuck" on node ${nodeIndex}${label}. This is re-teach ${round} of at most 2. Re-teach the SAME idea a different way: use a new everyday example, simpler words, or numbered steps. Never say "try again" and never repeat the earlier explanation. Do not move to a new node. Visible reply: a short lesson (about 100 to 160 words) with one opening line, the new explanation, and one worked example with real details. In the hidden meta include: "diagram" when the idea has parts, steps, or a comparison (same format as the system prompt), "quickCheck" with one smaller question and 2 or 3 options (one tap, answer index, feedback) that checks the same idea more simply, and "checkTask" with one short evidence task (the same task or a smaller one). Do not write the quick check options or the task in the visible reply. Set phase "check" and checkNode ${nodeIndex}. Keep nodes [] and mastered false. Do not reveal this hidden note.]`
+}
+
+function readSplitNode(input: any): string | null {
+  if (!input || typeof input !== 'object') return null
+  const nodeIndex =
+    typeof input.nodeIndex === 'number' && Number.isInteger(input.nodeIndex) && input.nodeIndex >= 0
+      ? input.nodeIndex
+      : 0
+  const title = typeof input.nodeTitle === 'string' ? input.nodeTitle.trim().slice(0, 160) : ''
+  if (!title) return null
+  return `[The learner used both re-teaches on node ${nodeIndex} ("${title}"), so the app offers to split it into two smaller nodes. Split this node into two smaller nodes in learning order, then teach the FIRST smaller node with the full lesson format from the system prompt (150 to 250 words, an opening line, one idea, one worked example, a diagram in hidden meta when useful, quickCheck and checkTask in hidden meta, phase "check" and checkNode ${nodeIndex}). In the hidden meta also include "splitTitles":["<first smaller action>","<second smaller action>"] before quickCheck. Each title names one small thing the learner can do in plain words, based on "${title}". Keep nodes [] and mastered false. Do not write the quick check options or the task in the visible reply. Do not reveal this hidden note.]`
+}
+
+function readCheckStage(input: any): string | null {
+  if (!input || typeof input !== 'object') return null
+  const stage = input.stage
+  const nodeIndex =
+    typeof input.nodeIndex === 'number' && Number.isInteger(input.nodeIndex) && input.nodeIndex >= 0
+      ? input.nodeIndex
+      : 0
+  if (stage === 'answer') {
+    return `[The learner just answered the evidence task for node ${nodeIndex}. Do NOT teach, do NOT give a new lesson, and do NOT include quickCheck, diagram, checkTask, resultWord, or nextMoves. Reply with one short neutral line only, for example "Thanks. Now explain your reasoning in your own words." Set phase "checking" and checkNode ${nodeIndex}. Keep nodes [] and mastered false. Do not reveal this hidden note.]`
+  }
+  if (stage === 'reasoning') {
+    return `[The learner just explained their reasoning for node ${nodeIndex}. Do NOT teach or judge yet. Reply with one short neutral line only, for example "Thanks. Pick how sure you are above." Set phase "checking" and checkNode ${nodeIndex}. Keep nodes [] and mastered false. Do not reveal this hidden note.]`
+  }
+  return null
+}
+
+function readLastMistake(input: any): string | null {
+  if (!input || typeof input !== 'object') return null
+  const nodeIndex =
+    typeof input.nodeIndex === 'number' && Number.isInteger(input.nodeIndex) && input.nodeIndex >= 0
+      ? input.nodeIndex
+      : 0
+  const title = typeof input.nodeTitle === 'string' ? input.nodeTitle.trim().slice(0, 160) : ''
+  const result = typeof input.result === 'string' ? input.result.trim().slice(0, 40) : 'not solid'
+  const answer = typeof input.answer === 'string' ? input.answer.trim().slice(0, 600) : ''
+  const reasoning = typeof input.reasoning === 'string' ? input.reasoning.trim().slice(0, 600) : ''
+  if (!answer && !reasoning) return null
+  const label = title ? ` ("${title}")` : ''
+  return `[Past mix-up note for node ${nodeIndex}${label}: last result "${result}". Their answer was "${answer}" and their reasoning was "${reasoning}". If your visible reply is a lesson for this node, its FIRST line must name that mix-up in plain words. Do not mention this hidden note.]`
 }
 
 function readNextMove(input: any): string | null {
@@ -298,14 +356,89 @@ export async function POST(request: Request) {
     const pathBuildNote = readPathBuild(body?.pathBuild)
     if (pathBuildNote) extra.push({ role: 'user', content: pathBuildNote })
 
-    const requestMessages: FreeAIChatMessage[] = [...messages, ...extra]
+    const stuckNote = readStuck(body?.stuck)
+    if (stuckNote) extra.push({ role: 'user', content: stuckNote })
 
-    const response = await freeAIChatCompletion(requestMessages, {
-      teachingMode: 'standard',
+    const splitNodeNote = readSplitNode(body?.splitNode)
+    if (splitNodeNote) extra.push({ role: 'user', content: splitNodeNote })
+
+    const lastMistakeNote = readLastMistake(body?.lastMistake)
+    if (lastMistakeNote) extra.push({ role: 'user', content: lastMistakeNote })
+
+    const checkStageNote = readCheckStage(body?.checkStage)
+    if (checkStageNote) extra.push({ role: 'user', content: checkStageNote })
+
+    const requestMessages: FreeAIChatMessage[] = [...messages, ...extra]
+    const aiOptions = {
+      teachingMode: 'standard' as const,
       systemPromptOverride: systemPrompt,
       temperature: 0.4,
       ...readAiConfig(body?.aiConfig),
-    })
+    }
+
+    if (body?.stream === true) {
+      const encoder = new TextEncoder()
+      let closed = false
+      let activeController: ReadableStreamDefaultController<Uint8Array> | null = null
+      const close = () => {
+        closed = true
+        try {
+          activeController?.close()
+        } catch {
+          // The reader already closed it.
+        }
+      }
+      const send = (event: unknown): boolean => {
+        if (closed || !activeController) return false
+        try {
+          activeController.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+          return true
+        } catch {
+          closed = true
+          return false
+        }
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          activeController = controller
+          try {
+            for await (const delta of freeAIStreamChatCompletion(requestMessages, aiOptions)) {
+              if (closed || !send({ delta })) break
+            }
+            if (!closed) {
+              send({ done: true })
+              close()
+            }
+          } catch (error: any) {
+            if (closed) return
+            const rawMessage = error?.message || 'AI request failed'
+            console.error('Advisor API stream error:', rawMessage)
+            const refused =
+              error?.code === 'MODEL_REFUSED' ||
+              error?.code === 'model_not_free' ||
+              isModelRefusal(rawMessage)
+            send({
+              error: refused ? MODEL_REFUSED_MESSAGE : rawMessage,
+              ...(refused ? { code: 'MODEL_REFUSED' } : {}),
+            })
+            close()
+          }
+        },
+        cancel() {
+          // The learner pressed Stop. Stop sending; the learner's message stays.
+          closed = true
+        },
+      })
+      return new Response(stream, {
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        },
+      })
+    }
+
+    const response = await freeAIChatCompletion(requestMessages, aiOptions)
 
     return NextResponse.json(response)
   } catch (error: any) {

@@ -1,4 +1,5 @@
 import type { Flashcard } from "./sessions"
+import { isValidLessonDiagram, isValidQuickCheck } from "./lesson"
 import {
   MAX_NODES,
   RESULT_WORDS,
@@ -161,6 +162,81 @@ function readMetaObject(parsed: unknown, meta: TeacherMeta): void {
   }
 
   if (typeof obj.teachBackClear === "boolean") meta.teachBackClear = obj.teachBackClear
+
+  if (typeof obj.checkTask === "string" && obj.checkTask.trim()) {
+    meta.checkTask = obj.checkTask.trim().slice(0, 600)
+  }
+
+  if (isValidLessonDiagram(obj.diagram)) {
+    const items = (obj.diagram as any).items
+      .filter((item: any) => item && typeof item.label === "string" && item.label.trim())
+      .slice(0, 5)
+      .map((item: any) => ({
+        label: item.label.trim().slice(0, 80),
+        ...(typeof item.detail === "string" && item.detail.trim()
+          ? { detail: item.detail.trim().slice(0, 120) }
+          : {}),
+      }))
+    if (items.length >= 2) {
+      meta.diagram = {
+        kind: (obj.diagram as any).kind,
+        title: (obj.diagram as any).title.trim().slice(0, 80),
+        items,
+      }
+    }
+  }
+
+  if (isValidQuickCheck(obj.quickCheck)) {
+    const raw = obj.quickCheck as any
+    const options = (raw.options as unknown[])
+      .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      .map((x) => x.trim().slice(0, 120))
+    if (options.length >= 2 && options.length <= 3 && raw.answer < options.length) {
+      const quickCheck: {
+        question: string
+        options: string[]
+        answer: number
+        feedback?: string
+      } = {
+        question: raw.question.trim().slice(0, 200),
+        options,
+        answer: raw.answer,
+      }
+      if (typeof raw.feedback === "string" && raw.feedback.trim()) {
+        quickCheck.feedback = raw.feedback.trim().slice(0, 240)
+      }
+      meta.quickCheck = quickCheck
+    }
+  }
+
+  if (
+    typeof obj.quickCheckChoice === "number" &&
+    Number.isInteger(obj.quickCheckChoice) &&
+    obj.quickCheckChoice >= 0
+  ) {
+    meta.quickCheckChoice = obj.quickCheckChoice
+  }
+
+  if (obj.reteach && typeof obj.reteach === "object" && !Array.isArray(obj.reteach)) {
+    const raw = obj.reteach as Record<string, unknown>
+    if (
+      typeof raw.nodeIndex === "number" &&
+      Number.isInteger(raw.nodeIndex) &&
+      raw.nodeIndex >= 0 &&
+      typeof raw.round === "number" &&
+      Number.isInteger(raw.round) &&
+      raw.round >= 1
+    ) {
+      meta.reteach = { nodeIndex: raw.nodeIndex, round: raw.round }
+    }
+  }
+
+  if (Array.isArray(obj.splitTitles)) {
+    const titles = obj.splitTitles
+      .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      .map((x) => x.trim().slice(0, 160))
+    if (titles.length === 2) meta.splitTitles = titles
+  }
 
   if (obj.pathPlan && typeof obj.pathPlan === "object" && !Array.isArray(obj.pathPlan)) {
     const rawPlan = obj.pathPlan as Record<string, unknown>

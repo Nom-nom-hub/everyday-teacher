@@ -127,6 +127,57 @@ export async function freeAIChatCompletion(
   }
 }
 
+// Stream a chat completion from FreeAI. Yields small text deltas.
+export async function* freeAIStreamChatCompletion(
+  messages: FreeAIChatMessage[],
+  options: {
+    model?: string
+    temperature?: number
+    maxTokens?: number
+    teachingMode?: TeachingMode
+    systemPromptOverride?: string
+  } & FreeAIRequestConfig = {}
+): AsyncGenerator<string> {
+  const mode = options.teachingMode || 'standard'
+  const model = options.model || process.env.FREEAI_MODEL || DEFAULT_MODEL
+  const temperature =
+    options.temperature !== undefined
+      ? options.temperature
+      : getTeachingModeTemperature(mode)
+
+  const fullMessages: FreeAIChatMessage[] = [
+    {
+      role: 'system',
+      content: options.systemPromptOverride || getTeachingModeSystemPrompt(mode),
+    },
+    ...messages,
+  ]
+
+  try {
+    const stream = await getClient(options).chat.completions.create({
+      model,
+      messages: fullMessages,
+      temperature,
+      max_tokens: options.maxTokens,
+      stream: true,
+    } as any)
+
+    for await (const chunk of stream as any) {
+      const delta = chunk?.choices?.[0]?.delta?.content
+      if (typeof delta === 'string' && delta) yield delta
+    }
+  } catch (error: any) {
+    const rawMessage = error?.message || 'Unknown error'
+    console.error('FreeAI API stream error:', rawMessage)
+    if (error?.code === 'model_not_free' || isModelRefusal(String(rawMessage))) {
+      const refusal = new Error(MODEL_REFUSED_MESSAGE) as Error & { code?: string }
+      refusal.code = 'MODEL_REFUSED'
+      throw refusal
+    }
+    throw new Error(`FreeAI API request failed: ${rawMessage}`)
+  }
+}
+
 // Evaluate an exercise answer using AI
 export async function evaluateExerciseAnswer(
   exercise: Exercise,
