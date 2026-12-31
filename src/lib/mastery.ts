@@ -114,6 +114,8 @@ export interface TeacherMeta {
   splitTitles?: string[]
   // A path built from the learner's own material, before it becomes a topic.
   pathPlan?: PathPlan
+  // A lesson that belongs to a saved program course.
+  programLesson?: { courseId: string; lessonIndex: number }
   milestones?: string[]
   nodes?: NodeUpdate[]
   phase?: Phase
@@ -521,6 +523,8 @@ export function getCheckProgress(turns: ChatTurn[]): CheckProgress {
   // after the learner picks one option.
   const phaseTurn = turns[lastPhaseIndex]
   if (
+    lastPhase === "check" &&
+    !isResultWord(phaseTurn.meta?.resultWord) &&
     phaseTurn.meta?.quickCheck &&
     typeof phaseTurn.meta.quickCheckChoice !== "number"
   ) {

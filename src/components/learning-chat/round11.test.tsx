@@ -203,7 +203,7 @@ describe("Round 11 lessons", () => {
     fireEvent.click(splitButton)
     expect(await screen.findByText(/First smaller lesson/)).toBeTruthy()
     expect(calls.some((c) => c.splitNode?.nodeIndex === 0)).toBe(true)
-    expect(screen.getAllByText(/Node 1 of 2/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Lesson 1 of 2/).length).toBeGreaterThan(0)
     expect(screen.getAllByText("Spot variable costs").length).toBeGreaterThan(0)
     expect(loadSessions().at(-1)?.nodes.map((n) => n.title)).toEqual([
       "Spot fixed costs",

@@ -139,3 +139,68 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+/* Clean print layout for the Record tab. No server call, no extra dependency. */
+.record-print {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 18mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .record-print {
+    display: block !important;
+    max-width: 720px;
+    margin: 0 auto;
+    color: #111111;
+    font-family: "Wix Madefor Display", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+    font-size: 12pt;
+    line-height: 1.5;
+  }
+
+  .record-print h1 {
+    margin: 0 0 8pt;
+    font-size: 22pt;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+
+  .record-print h2 {
+    margin: 16pt 0 4pt;
+    font-size: 13pt;
+    font-weight: 600;
+  }
+
+  .record-print p {
+    margin: 0 0 4pt;
+  }
+
+  .record-print .record-print-disclaimer {
+    margin: 0 0 4pt;
+    font-size: 11pt;
+  }
+
+  .record-print .record-print-made {
+    margin: 0 0 14pt;
+    padding-bottom: 10pt;
+    border-bottom: 1px solid #cccccc;
+    color: #444444;
+    font-size: 10pt;
+  }
+
+  .record-print section {
+    break-inside: avoid;
+  }
+}

@@ -3,13 +3,18 @@
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import { loadAIConfig, loadLearnerProfile } from "@/lib/ai/client-config"
 import {
+  buildLessonTurn,
+  courseLessonNodes,
+  courseStatusLabel,
+  writeCourseWith,
+} from "@/lib/course"
+import {
   DEFAULT_PACE,
   PROGRAM_STAGE_COPY,
   PROGRAM_STAGE_LABELS,
   PROGRAM_STAGE_ORDER,
   addOptionalCourse,
   applyPlacementResult,
-  buildProgramFirstTurn,
   dropOptionalCourse,
   emptyProgramGoal,
   makeCourseId,
@@ -84,6 +89,8 @@ function CourseCard({
   onDepth,
   onRegenerate,
   onDrop,
+  onWrite,
+  writing,
 }: {
   course: ProgramCourse
   index: number
@@ -93,6 +100,8 @@ function CourseCard({
   onDepth: (courseId: string) => void
   onRegenerate: (courseId: string) => void
   onDrop: (courseId: string) => void
+  onWrite: (courseId: string) => void
+  writing: boolean
 }) {
   const [objectiveOpen, setObjectiveOpen] = useState(Boolean(course.objective))
   const [objective, setObjective] = useState(course.objective ?? "")
@@ -122,16 +131,41 @@ function CourseCard({
       )}
       {course.objective && <p className="mt-1.5 text-[13px] text-cream">Your objective: {course.objective}</p>}
       <div className="mt-3">
-        <p className="text-[12px] uppercase tracking-wide text-stone">Modules · lessons not yet written</p>
+        <p className="text-[12px] uppercase tracking-wide text-stone">
+          {course.status === "ready" ? "Lessons written" : "Modules · lessons not yet written"}
+        </p>
         <ul className="mt-1 flex flex-wrap gap-1.5">
-          {course.modules.map((module, i) => (
+          {(course.status === "ready" && course.lessons?.length ? course.lessons.map((l) => l.title) : course.modules).map((module, i) => (
             <li key={`${module}-${i}`} className="rounded-full border border-line px-2.5 py-1 text-[12px] text-cream/80">
               {module}
             </li>
           ))}
         </ul>
+        <p className="mt-2 text-[12px] text-stone">{courseStatusLabel(course)}</p>
       </div>
+      {course.status === "thin" && course.qa && course.qa.issues.length > 0 && (
+        <div role="alert" className="mt-3 rounded-[12px] border border-[#e08a7a]/50 px-3 py-2 text-[13px] text-[#e08a7a]" data-testid={`course-qa-${course.id}`}>
+          <p className="font-medium">This course did not pass the course check. It is not handed to you yet.</p>
+          <ul className="mt-1 list-disc pl-5">
+            {course.qa.issues.map((issue, i) => <li key={i}>{issue.message}</li>)}
+          </ul>
+        </div>
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="btn-primary min-h-[36px] px-3 text-[12px]"
+          disabled={busy || writing}
+          onClick={() => onWrite(course.id)}
+        >
+          {writing
+            ? "Writing…"
+            : course.status === "thin"
+              ? "Ask for more depth"
+              : course.status === "ready"
+                ? "Write this course again"
+                : "Write this course"}
+        </button>
         <button type="button" className="btn-secondary min-h-[36px] px-3 text-[12px]" disabled={busy} onClick={() => onDepth(course.id)}>
           More depth
         </button>
@@ -184,6 +218,9 @@ export function ProgramBuilder({ initialGoal, sessionId, onClose, onStarted }: P
   const [placementAnswers, setPlacementAnswers] = useState<number[]>([])
   const [addTitle, setAddTitle] = useState("")
   const [addScope, setAddScope] = useState("")
+  const [courseLine, setCourseLine] = useState<string | null>(null)
+  const [writingCourse, setWritingCourse] = useState<string | null>(null)
+  const writingRef = useRef<Set<string>>(new Set())
   const pendingGoalRef = useRef<{ text: string; answers: string; round: number }>({ text: "", answers: "", round: 0 })
 
   const persist = useCallback((next: ProgramPlan): ProgramPlan => {
@@ -411,7 +448,11 @@ export function ProgramBuilder({ initialGoal, sessionId, onClose, onStarted }: P
       updated.id = course.id
       updated.optional = course.optional
       if (course.objective) updated.objective = course.objective
-      if (action === "more_depth") updated.title = course.title
+      if (action === "more_depth")       updated.title = course.title
+      // New modules mean new lessons: the course must be written again.
+      updated.lessons = []
+      updated.status = "not_written"
+      updated.qa = undefined
       const next = updateCourse(current, courseId, updated)
       persist(next)
     } catch (err: any) {
@@ -422,59 +463,115 @@ export function ProgramBuilder({ initialGoal, sessionId, onClose, onStarted }: P
     }
   }
 
-  function handleStart() {
+  async function writeCourse(courseId: string) {
+    const current = programRef.current
+    if (!current || writingRef.current.has(courseId)) return null
+    writingRef.current.add(courseId)
+    setWritingCourse(courseId)
+    setError(null)
+    setCourseLine("Writing " + (current.courses.find((c) => c.id === courseId)?.title ?? "course") + "…")
+    try {
+      const result = await writeCourseWith({
+        program: current,
+        courseId,
+        getProgram: () => programRef.current ?? current,
+        onProgress: (line) => setCourseLine(line),
+        onProgram: (next) => {
+          persist(next)
+        },
+      })
+      if (!result.ok) {
+        setError(null)
+      }
+      return result
+    } catch (err: any) {
+      setError(err?.message || "Could not write that course.")
+      return null
+    } finally {
+      writingRef.current.delete(courseId)
+      setWritingCourse(null)
+      setCourseLine(null)
+    }
+  }
+
+  async function handleStart() {
+    if (busy || writingRef.current.size > 0) return
     const current = programRef.current
     if (!current) return
-    const id = sessionRef.current || newSessionId()
-    const existing = getSession(id)
-    const now = Date.now()
-    const firstTurn = buildProgramFirstTurn(current)
-    const session: LearningSession = existing
-      ? {
-          ...existing,
-          title: programTitle(current, existing.title),
-          program: current,
-          messages: [firstTurn],
-          nodes: programToNodes(current),
-          evidence: [],
-          task: null,
-          cards: [],
-          mastered: false,
-          resumeDone: true,
-          returnDueAt: null,
-          flow: null,
-          milestone: null,
-          teachBack: null,
-          customTitle: true,
-          updatedAt: now,
+    setBusy(true)
+    setError(null)
+    try {
+      const startId = current.placement.result?.startCourseId ?? current.courses[0]?.id
+      if (!startId) return
+      let readyProgram = current
+      const before = current.courses.find((c) => c.id === startId)
+      if (!before || before.status !== "ready" || !(before.lessons?.length)) {
+        const result = await writeCourse(startId)
+        if (!result?.ok) {
+          // The course stayed thin and its issues are shown on the card.
+          return
         }
-      : {
-          id,
-          title: programTitle(current, "My program"),
-          createdAt: now,
-          updatedAt: now,
-          messages: [firstTurn],
-          nodes: programToNodes(current),
-          evidence: [],
-          task: null,
-          cards: [],
-          mastered: false,
-          resumeDone: true,
-          returnDueAt: null,
-          flow: null,
-          sources: [],
-          masteredAt: null,
-          defenses: [],
-          milestone: null,
-          teachBack: null,
-          customTitle: true,
-          program: current,
-        }
-    saveSession(session)
-    onStarted(id)
+        readyProgram = programRef.current ?? result.program
+      }
+      const readyCourse = readyProgram.courses.find((c) => c.id === startId)
+      if (!readyCourse || !(readyCourse.lessons?.length)) return
+      readyProgram = { ...readyProgram, activeCourseId: readyCourse.id }
+      persist(readyProgram)
+      const id = sessionRef.current || newSessionId()
+      const existing = getSession(id)
+      const now = Date.now()
+      const firstTurn = buildLessonTurn(readyProgram, readyCourse, 0)
+      const nodes = courseLessonNodes(readyCourse, 0)
+      const session: LearningSession = existing
+        ? {
+            ...existing,
+            title: programTitle(readyProgram, existing.title),
+            program: readyProgram,
+            messages: [firstTurn],
+            nodes,
+            evidence: [],
+            task: null,
+            cards: [],
+            mastered: false,
+            resumeDone: true,
+            returnDueAt: null,
+            flow: null,
+            milestone: null,
+            teachBack: null,
+            customTitle: true,
+            updatedAt: now,
+          }
+        : {
+            id,
+            title: programTitle(readyProgram, "My program"),
+            createdAt: now,
+            updatedAt: now,
+            messages: [firstTurn],
+            nodes,
+            evidence: [],
+            task: null,
+            cards: [],
+            mastered: false,
+            resumeDone: true,
+            returnDueAt: null,
+            flow: null,
+            sources: [],
+            masteredAt: null,
+            defenses: [],
+            milestone: null,
+            teachBack: null,
+            customTitle: true,
+            program: readyProgram,
+          }
+      saveSession(session)
+      onStarted(id)
+    } finally {
+      setBusy(false)
+    }
   }
 
   const stageLine = stage ? PROGRAM_STAGE_COPY[stage] : null
+  const statusLine = courseLine ?? stageLine
   const orderedCourses = program
     ? [...program.courses].sort((a, b) => {
         const ai = program.order.indexOf(a.id)
@@ -501,9 +598,9 @@ export function ProgramBuilder({ initialGoal, sessionId, onClose, onStarted }: P
         </button>
       </div>
 
-      {(busy || stageLine || !program) && (
+      {(busy || statusLine || !program) && (
         <div className="mt-4 rounded-[14px] border border-line bg-night-2 px-4 py-3" role="status" aria-live="polite" data-testid="program-stage-line">
-          <p className="text-[14px] font-medium text-cream">{stageLine ?? (program ? "Plan ready." : "Starting your plan…")}</p>
+          <p className="text-[14px] font-medium text-cream">{statusLine ?? (program ? "Plan ready." : "Starting your plan…")}</p>
           <ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
             {PROGRAM_STAGE_ORDER.map((key) => (
               <li key={key} className={doneStages.includes(key) ? "text-cream" : stage === key ? "text-cream" : "text-stone"}>
@@ -640,7 +737,7 @@ export function ProgramBuilder({ initialGoal, sessionId, onClose, onStarted }: P
                 ))}
               </select>
             </label>
-            <button type="button" className="btn-primary ml-auto px-5" onClick={handleStart} data-testid="program-start">
+            <button type="button" className="btn-primary ml-auto px-5" onClick={() => void handleStart()} disabled={busy || Boolean(writingCourse)} data-testid="program-start">
               Start now
             </button>
           </div>
@@ -666,6 +763,8 @@ export function ProgramBuilder({ initialGoal, sessionId, onClose, onStarted }: P
                 onDepth={(id) => void editOneCourse(id, "more_depth")}
                 onRegenerate={(id) => void editOneCourse(id, "regenerate")}
                 onDrop={(id) => persist(dropOptionalCourse(programRef.current ?? program, id))}
+                onWrite={(id) => void writeCourse(id)}
+                writing={writingCourse === course.id}
               />
             ))}
           </ul>

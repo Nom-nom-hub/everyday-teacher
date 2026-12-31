@@ -64,7 +64,7 @@ export function ResultCard({
       <div className="flex items-start justify-between gap-3">
         <p className="eyebrow">
           Evidence check
-          {nodeNumber !== null ? ` · Node ${nodeNumber} of ${nodeTotal}` : ""}
+          {nodeNumber !== null ? ` · Lesson ${nodeNumber} of ${nodeTotal}` : ""}
         </p>
         <div className="flex flex-wrap items-center justify-end gap-0.5">
           {canRead && onToggleRead && (

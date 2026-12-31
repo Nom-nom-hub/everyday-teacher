@@ -18,9 +18,9 @@ export function LessonPathHeader({
   const next =
     currentIndex !== null && currentIndex < nodes.length - 1 ? nodes[currentIndex + 1] : null
   const countLabel = current
-    ? `Node ${(currentIndex ?? 0) + 1} of ${nodes.length} · Now`
-    : `All ${nodes.length} nodes`
-  const currentTitle = current ? current.title : "Every node is solid."
+    ? `Lesson ${(currentIndex ?? 0) + 1} of ${nodes.length}`
+    : `All ${nodes.length} lessons`
+  const currentTitle = current ? current.title : "Every lesson is solid."
 
   return (
     <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3 md:px-6 md:py-4">

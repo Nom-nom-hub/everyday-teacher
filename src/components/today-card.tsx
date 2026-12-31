@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react"
 import { loadReviewState, loadSessions } from "@/lib/sessions"
 import { buildTodayPlan, type TodayPlan } from "@/lib/today"
+import { loadOfficeHours, OFFICE_HOURS_EVENT } from "@/lib/office-hours"
 
 // One calm card on Learn with the single best next thing to do. It renders
 // nothing when there is nothing to do.
@@ -10,15 +11,21 @@ export function TodayCard() {
   const [plan, setPlan] = useState<TodayPlan | null>(null)
 
   useEffect(() => {
-    const refresh = () => setPlan(buildTodayPlan(loadSessions(), loadReviewState()))
+    const refresh = () =>
+      setPlan(buildTodayPlan(loadSessions(), loadReviewState(), Date.now(), loadOfficeHours()))
     refresh()
     window.addEventListener("everyday-teacher:sessions-changed", refresh)
+    window.addEventListener(OFFICE_HOURS_EVENT, refresh)
     window.addEventListener("storage", refresh)
     window.addEventListener("focus", refresh)
+    // A booked review can arrive while the page stays open. Check calmly.
+    const timer = window.setInterval(refresh, 15000)
     return () => {
       window.removeEventListener("everyday-teacher:sessions-changed", refresh)
+      window.removeEventListener(OFFICE_HOURS_EVENT, refresh)
       window.removeEventListener("storage", refresh)
       window.removeEventListener("focus", refresh)
+      window.clearInterval(timer)
     }
   }, [])
 

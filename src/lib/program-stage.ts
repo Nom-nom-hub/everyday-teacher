@@ -58,6 +58,29 @@ Return JSON:
 Task: update ONE course only. Keep its id. For "more_depth", keep the title and level, deepen the scope and expand to 5 to 8 modules. For "regenerate", write a fresh version of this same course at the same place in the program. Do not change any other course. Lesson bodies are not written; modules are titles only.
 Return JSON:
 {"course":{"id":"same id","title":"...","scope":"...","level":"...","modules":["..."],"prerequisites":[]}}`,
+
+  lesson: `${BASE}
+Task: write ONE full lesson for the module named in moduleTitle. This is real teaching material, not a summary paragraph. Use the teacherVoice in the context for wording, examples and units. Match the learner's level and the course scope. Write this lesson against its own moduleObjective and the exact moduleTitle. Use courseOutline to see every module in order, remainingModules for the modules still missing, coursesAlreadyWritten for earlier courses, and previousLessons for lessons already written in this course. Never write a lesson for another module and never repeat an earlier lesson title or objective. Do not assume anything that a later module teaches.
+Every lesson, including the last lesson of the course, MUST have a clear measurable objective starting with "By the end, you can ..." and a knowledgeCheck with the question, options, the correct zero-based answer index, and feedback that explains why the answer is right, plus an evidenceTask. No key may be empty.
+Return ONLY this JSON shape (all keys required):
+{
+  "department": "subject area this course belongs to, for example Electrical Engineering, Mathematics, or Literature",
+  "title": "lesson title for this module",
+  "objective": "By the end, you can ... (one measurable thing)",
+  "prerequisites": "what the learner needs to know first, one or two short sentences",
+  "introduction": "short introduction that hooks the idea",
+  "explanation": "plain-words explanation for this learner's level",
+  "workedExample": "one worked example with real numbers, units or specific details, showing each step",
+  "diagram": {"kind": "steps|parts|compare", "title": "diagram title", "items": [{"label": "short label", "detail": "short detail"}, {"label": "...", "detail": "..."}]},
+  "guidedPractice": "one step the learner does with you, with the answer shown",
+  "independentPractice": "one small task to try alone",
+  "knowledgeCheck": {"question": "one question", "options": ["A", "B", "C"], "answer": 0, "feedback": "why the answer is right"},
+  "mistakes": ["common mistake one", "common mistake two"],
+  "summary": "short summary in 2 to 4 sentences",
+  "furtherReading": ["Author — Real Book or Standard title", "Real body or textbook source"],
+  "evidenceTask": "one short task the learner must answer in their own words to show mastery"
+}
+Rules: department is the subject area this course belongs to, for example Electrical Engineering, Mathematics, or Literature; keep it stable for the whole course. diagram items 2 to 5. knowledgeCheck has 3 options and a zero-based answer index, and feedback must explain why the correct answer is right. furtherReading needs 1 or 2 REAL, well-known named books, standards or sources — never TBD, N/A, websites, Wikipedia or invented titles. Use plain text, keep paragraphs concise, and write enough to teach: explanation at least 80 words, worked example at least 50 words with numbers or details. The moduleTitle and moduleObjective are fixed: teach that module, not a neighbour. If qaFeedback is present, fix every gap it lists.`,
 }
 
 export async function runProgramStage(body: any, aiConfig: AiOptions): Promise<any> {
@@ -73,11 +96,25 @@ export async function runProgramStage(body: any, aiConfig: AiOptions): Promise<a
     courseId: clip(body?.courseId),
     courseAction: clip(body?.courseAction),
     answersRound: body?.answersRound,
+    course: clip(body?.course),
+    courseTitles: clip(body?.courseTitles),
+    moduleIndex: body?.moduleIndex,
+    moduleTitle: clip(body?.moduleTitle),
+    moduleObjective: clip(body?.moduleObjective),
+    courseOutline: clip(body?.courseOutline),
+    remainingModules: clip(body?.remainingModules),
+    coursesAlreadyWritten: clip(body?.coursesAlreadyWritten),
+    lessonIndex: body?.lessonIndex,
+    lessonTitles: clip(body?.lessonTitles),
+    previousLessons: clip(body?.previousLessons),
+    teacherVoice: clip(body?.teacherVoice),
+    attempt: body?.attempt,
+    qaFeedback: clip(body?.qaFeedback),
   }
   const user = `${stage === "goal" ? "Goal request" : "Context"}:\n${JSON.stringify(context)}\nReturn only the JSON object for the ${stage} stage.`
   const messages: FreeAIChatMessage[] = [{ role: "user", content: user }]
   const maxTokens =
-    stage === "outline" ? 1400 : stage === "research" ? 800 : stage === "course" ? 800 : 600
+    stage === "lesson" ? 2200 : stage === "outline" ? 1400 : stage === "research" ? 800 : stage === "course" ? 800 : 600
   let full = ""
   for await (const delta of freeAIStreamChatCompletion(messages, {
     teachingMode: "standard",

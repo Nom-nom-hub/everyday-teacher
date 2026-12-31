@@ -17,10 +17,10 @@ export function QuickCheckCard({
   const right = quickCheck.answer
   return (
     <section
-      aria-label="Quick check"
+      aria-label="Knowledge check"
       className="rounded-[18px] rounded-bl-[6px] border border-line bg-night-2 px-4 py-3.5"
     >
-      <p className="eyebrow">Quick check</p>
+      <p className="eyebrow">Knowledge check</p>
       <p className="mt-1.5 text-[15px] leading-[1.5] text-cream">{quickCheck.question}</p>
       <div className="mt-3 flex flex-col gap-2">
         {quickCheck.options.map((option, index) => {

@@ -3,8 +3,9 @@
 
 import { collectOpenItems, isReturnDue } from "./revision"
 import { cardKey, collectCards, type LearningSession, type ReviewState } from "./sessions"
+import { officeHoursDueOccurrence, type OfficeHoursBooking } from "./office-hours"
 
-export type TodayKind = "cards" | "revision" | "node" | "none"
+export type TodayKind = "office_hours" | "cards" | "revision" | "node" | "none"
 
 export interface TodayTopic {
   sessionId: string
@@ -48,7 +49,8 @@ function currentTopic(sessions: LearningSession[], now: number): TodayTopic | nu
 export function buildTodayPlan(
   sessions: LearningSession[],
   reviewState: ReviewState,
-  now = Date.now()
+  now = Date.now(),
+  officeHours: OfficeHoursBooking | null = null
 ): TodayPlan {
   const dueCards = collectCards(sessions).filter((card) => {
     const entry = reviewState[cardKey(card)]
@@ -64,6 +66,18 @@ export function buildTodayPlan(
     items.push(`${openItems.length} ${openItems.length === 1 ? "item" : "items"} to revise`)
   }
   if (topic) items.push(`${topic.title}, node ${topic.nodeIndex + 1} of ${topic.nodeTotal}`)
+
+  // Office hours come first when the booked review is due. It waits if missed
+  // and is handed to the learner only once for that weekly occurrence.
+  if (officeHoursDueOccurrence(officeHours, now) !== null) {
+    return {
+      kind: "office_hours",
+      line: "Your office hours review is ready.",
+      buttonLabel: "Open review",
+      href: "/?office=1",
+      items: [],
+    }
+  }
 
   // One best next thing: due cards, then an open item, then the current node.
   if (dueCards > 0) {
