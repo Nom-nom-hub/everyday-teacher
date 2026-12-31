@@ -99,6 +99,11 @@ export interface TeacherMeta {
   // Local-only marker for prompts the app adds for a spaced return, revision,
   // milestone, or teach-back.
   flow?: "return" | "revision" | "milestone" | "teach_back"
+  // Chat asides: free-form asks, image help, and ask-backs. These never change
+  // the lesson, quick check, or evidence check place.
+  aside?: boolean
+  askBack?: { nodeIndex: number; count: number }
+  smallerStep?: { nodeIndex: number }
   // Lesson-first fields: the task shown after the quick check, the diagram,
   // the one-tap quick check, the chosen option, and a stuck re-teach round.
   checkTask?: string
@@ -535,7 +540,9 @@ export function getCheckProgress(turns: ChatTurn[]): CheckProgress {
   }
   if (start < 0) return closed
 
-  const userTurns = turns.slice(start + 1).filter((t) => t.role === "user")
+  const userTurns = turns
+    .slice(start + 1)
+    .filter((t) => t.role === "user" && !t.meta?.aside)
   const confidenceTurn = userTurns.find((t) => CONFIDENCE_TURN.test(t.content.trim()))
   const answers = userTurns.filter((t) => !CONFIDENCE_TURN.test(t.content.trim()))
   const answer = answers[0]?.content.trim() ?? ""

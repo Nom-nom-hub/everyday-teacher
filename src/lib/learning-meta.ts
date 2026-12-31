@@ -163,6 +163,8 @@ function readMetaObject(parsed: unknown, meta: TeacherMeta): void {
 
   if (typeof obj.teachBackClear === "boolean") meta.teachBackClear = obj.teachBackClear
 
+  if (typeof obj.aside === "boolean") meta.aside = obj.aside
+
   if (typeof obj.checkTask === "string" && obj.checkTask.trim()) {
     meta.checkTask = obj.checkTask.trim().slice(0, 600)
   }

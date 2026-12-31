@@ -17,12 +17,12 @@ describe('AI settings', () => {
   })
 
   it('uses a free working model by default when only a key is stored', () => {
-    expect(DEFAULT_AI_CONFIG.model).toBe('auto/coding:free')
+    expect(DEFAULT_AI_CONFIG.model).toBe('auto/chat:free')
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ apiKey: 'sk-test' }))
 
     const config = loadAIConfig()
     expect(config.apiKey).toBe('sk-test')
-    expect(config.model).toBe('auto/coding:free')
+    expect(config.model).toBe('auto/chat:free')
     expect(config.baseUrl).toBe(DEFAULT_AI_CONFIG.baseUrl)
   })
 
@@ -50,7 +50,7 @@ describe('AI settings', () => {
       })
     )
 
-    expect(loadAIConfig().model).toBe('auto/coding:free')
+    expect(loadAIConfig().model).toBe('auto/chat:free')
   })
 })
 

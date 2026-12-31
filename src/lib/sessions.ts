@@ -14,6 +14,8 @@ import {
 } from "./mastery"
 import { nextReturnDueAt } from "./revision"
 import { normalizeSources, type SourceDoc } from "./sources"
+import { normalizeTopicMemory, type TopicMemory } from "./memory"
+import type { ChatImage } from "./images"
 
 export { nextReturnDueAt }
 
@@ -21,6 +23,7 @@ export interface ChatTurn {
   role: "user" | "assistant"
   content: string
   meta?: TeacherMeta
+  image?: ChatImage
 }
 
 export interface Flashcard {
@@ -114,6 +117,8 @@ export interface LearningSession {
   teachBack?: TeachBackState | null
   // True for a topic started from a built path, so the plan title stays.
   customTitle?: boolean
+  // Short running memory of this topic, used in every later reply.
+  memory?: TopicMemory
 }
 
 // Topic title from the first learner message. Cut at a word boundary so a
@@ -325,11 +330,20 @@ export function normalizeSession(s: any): LearningSession | null {
     .filter(
       (m: any) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string"
     )
-    .map((m: any) =>
-      m.role === "assistant" && m.meta && typeof m.meta === "object"
-        ? { role: m.role, content: m.content, meta: m.meta }
-        : { role: m.role, content: m.content }
-    )
+    .map((m: any) => {
+      const turn: ChatTurn = { role: m.role, content: m.content }
+      if (m.meta && typeof m.meta === "object") turn.meta = m.meta
+      if (
+        m.image &&
+        typeof m.image === "object" &&
+        typeof m.image.dataUrl === "string" &&
+        m.image.dataUrl.startsWith("data:image/") &&
+        typeof m.image.name === "string"
+      ) {
+        turn.image = { dataUrl: m.image.dataUrl, name: m.image.name.slice(0, 120) }
+      }
+      return turn
+    })
   let title = s.title
   const firstUser = messages.find((m) => m.role === "user")
   // Repair titles that older versions cut mid-word at 70 characters.
@@ -369,6 +383,7 @@ export function normalizeSession(s: any): LearningSession | null {
     milestone: normalizeMilestone(s.milestone),
     teachBack: normalizeTeachBack(s.teachBack),
     ...(s.customTitle === true ? { customTitle: true } : {}),
+    ...(normalizeTopicMemory(s.memory) ? { memory: normalizeTopicMemory(s.memory)! } : {}),
   }
 }
 

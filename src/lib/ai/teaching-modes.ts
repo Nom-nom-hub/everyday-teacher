@@ -1,9 +1,13 @@
 // Client-safe AI teaching mode configuration and shared types.
 // This module has no server-only dependencies so client components can import it.
 
+export type FreeAIChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export interface FreeAIChatMessage {
   role: 'system' | 'user' | 'assistant'
-  content: string
+  content: string | FreeAIChatContentPart[]
 }
 
 export interface FreeAIChatCompletionResponse {
