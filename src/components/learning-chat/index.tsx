@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { loadAIConfig, loadLearnerProfile } from "@/lib/ai/client-config"
+import { MODEL_REFUSED_MESSAGE, isModelRefusal } from "@/lib/ai/models"
 import { RichText } from "@/components/markdown"
 import { MasteryPathList, MasteryPathPanel, NODE_BAR_COLORS } from "@/components/mastery-path"
 import { ResultCard } from "@/components/result-card"
@@ -161,6 +162,7 @@ export function LearningChat() {
   const [isLoading, setIsLoading] = useState(false)
   const [loadingLabel, setLoadingLabel] = useState("Working…")
   const [error, setError] = useState<string | null>(null)
+  const [hasKey, setHasKey] = useState(false)
   const [flow, setFlow] = useState<LearningFlow | null>(null)
   const [returnDueAt, setReturnDueAt] = useState<number | null>(null)
   const [sources, setSources] = useState<SourceDoc[]>([])
@@ -188,6 +190,10 @@ export function LearningChat() {
   const sourcesRef = useRef<SourceDoc[]>([])
   // The session id that already started a welcome-back recap in this mount.
   const resumedForSessionRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    setHasKey(Boolean(loadAIConfig().apiKey))
+  }, [])
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -603,13 +609,25 @@ export function LearningChat() {
       data = null
     }
     if (!res.ok) {
-      throw new Error(data?.error || `Request failed (${res.status})`)
+      const requestError = new Error(data?.error || `Request failed (${res.status})`) as Error & {
+        code?: string
+      }
+      requestError.code = typeof data?.code === "string" ? data.code : undefined
+      throw requestError
     }
     return data?.choices?.[0]?.message?.content || ""
   }
 
   const describeError = (err: any) => {
     const message = typeof err?.message === "string" ? err.message : ""
+    if (
+      err?.code === "MODEL_REFUSED" ||
+      err?.code === "model_not_free" ||
+      message === MODEL_REFUSED_MESSAGE ||
+      isModelRefusal(message)
+    ) {
+      return MODEL_REFUSED_MESSAGE
+    }
     if (message.includes("API key")) {
       return "No usable FreeAI API key found. Add or check your key in Settings."
     }
@@ -1299,7 +1317,18 @@ export function LearningChat() {
 
   return (
     <>
-      <div className="grid h-full min-h-0 gap-5 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px]">
+      {ready && !hasKey && (
+        <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[14px] border border-line bg-night-2 px-4 py-2.5 text-[13px] leading-[1.5] text-cream-muted">
+          <p>
+            No FreeAI key yet. Paste it in{" "}
+            <Link href="/settings" className="font-medium text-cream underline underline-offset-2">
+              Settings
+            </Link>
+            .
+          </p>
+        </div>
+      )}
+      <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px]">
         {/* Main chat panel */}
         <section className="panel flex min-h-0 min-w-0 flex-col overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line px-4 py-2 md:px-6">
@@ -1471,6 +1500,14 @@ export function LearningChat() {
               </div>
             )}
 
+            {error === MODEL_REFUSED_MESSAGE && (
+              <div role="alert" className="flex justify-start">
+                <p className="max-w-[95%] rounded-[18px] rounded-bl-[6px] border border-[#e08a7a]/40 bg-night-2 px-4 py-3 text-[14px] leading-[1.5] text-[#e08a7a]">
+                  {MODEL_REFUSED_MESSAGE}
+                </p>
+              </div>
+            )}
+
             {/* Practice task lives in the notes flow, not in the composer area */}
             {lessonState.task && !milestone && !teachBack && (
               <div className="panel-soft p-4">
@@ -1578,7 +1615,7 @@ export function LearningChat() {
             )}
           </div>
 
-          {error && (
+          {error && error !== MODEL_REFUSED_MESSAGE && (
             <div
               role="alert"
               className="mx-4 mb-3 rounded-[16px] border border-[#e08a7a]/40 bg-night-2 px-4 py-3 text-[14px] leading-[1.5] text-[#e08a7a] md:mx-6"
