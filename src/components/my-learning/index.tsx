@@ -5,6 +5,7 @@ import Link from "next/link"
 import { PageShell } from "@/components/ui/page-shell"
 import { NODE_BAR_COLORS } from "@/components/mastery-path"
 import { masteredCount, shakyCount } from "@/lib/mastery"
+import { collectOpenItems, isReturnDue } from "@/lib/revision"
 import {
   deleteSession,
   getDueCards,
@@ -15,6 +16,7 @@ import {
 export function MyLearningDashboard() {
   const [sessions, setSessions] = useState<LearningSession[]>([])
   const [dueCount, setDueCount] = useState(0)
+  const [openCount, setOpenCount] = useState(0)
   const [loaded, setLoaded] = useState(false)
   const [confirmId, setConfirmId] = useState<string | null>(null)
 
@@ -22,6 +24,7 @@ export function MyLearningDashboard() {
     const all = loadSessions()
     setSessions(all)
     setDueCount(getDueCards(all).length)
+    setOpenCount(collectOpenItems(all).length)
   }
 
   useEffect(() => {
@@ -44,9 +47,9 @@ export function MyLearningDashboard() {
       description="Every topic you have started, kept in this browser. Pick up where you left off, or open the chat as history."
       actions={
         <>
-          {dueCount > 0 && (
-            <Link href="/review" className="btn-secondary">
-              Review ({dueCount})
+          {openCount + dueCount > 0 && (
+            <Link href="/revision" className="btn-secondary">
+              Revision ({openCount + dueCount})
             </Link>
           )}
           <Link href="/" className="btn-primary">
@@ -78,9 +81,11 @@ export function MyLearningDashboard() {
             const solid = masteredCount(session.nodes)
             const shaky = shakyCount(session.nodes)
             const isMastered = session.mastered || (totalNodes > 0 && solid === totalNodes)
-            // Only the first Continue from My Learning asks for the welcome-back recap.
+            const returnDue = isReturnDue(session)
+            // Continue asks for the welcome-back recap once, or starts a due
+            // spaced return. A plain open or reload never calls the teacher.
             const continueHref =
-              !isMastered && !session.resumeDone
+              returnDue || (!isMastered && !session.resumeDone)
                 ? `/?session=${session.id}&continue=1`
                 : `/?session=${session.id}`
 
@@ -88,13 +93,13 @@ export function MyLearningDashboard() {
               <li key={session.id} className="panel px-5 py-4 sm:px-6 sm:py-5">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        href={`/?session=${session.id}`}
-                        className="break-words text-[18px] font-medium leading-snug text-cream transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
-                      >
-                        {session.title}
-                      </Link>
+                    <Link
+                      href={`/?session=${session.id}`}
+                      className="line-clamp-2 break-words text-[18px] font-medium leading-snug text-cream transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+                    >
+                      {session.title}
+                    </Link>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
                       <span
                         className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
                           isMastered ? "bg-cream text-night" : "border border-line text-stone"
@@ -102,6 +107,11 @@ export function MyLearningDashboard() {
                       >
                         {isMastered ? "Mastered" : "In progress"}
                       </span>
+                      {returnDue && (
+                        <span className="rounded-full border border-cream/40 px-2.5 py-1 text-[11px] font-medium text-cream">
+                          Return due
+                        </span>
+                      )}
                     </div>
 
                     {totalNodes > 0 && (
@@ -177,7 +187,7 @@ export function MyLearningDashboard() {
                           Delete
                         </button>
                         <Link href={continueHref} className="btn-primary px-5 text-[14px]">
-                          {isMastered ? "Review chat" : "Continue"}
+                          {returnDue || !isMastered ? "Continue" : "Review chat"}
                         </Link>
                       </>
                     )}

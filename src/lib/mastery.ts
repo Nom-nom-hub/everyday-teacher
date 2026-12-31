@@ -69,6 +69,8 @@ export interface NodeUpdate {
 }
 
 export interface TeacherMeta {
+  // Local-only marker for prompts the app adds for a spaced return or revision.
+  flow?: "return" | "revision"
   milestones?: string[]
   nodes?: NodeUpdate[]
   phase?: Phase

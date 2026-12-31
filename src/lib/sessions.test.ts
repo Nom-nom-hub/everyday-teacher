@@ -10,6 +10,8 @@ import {
   pruneReviewState,
   saveReviewState,
   cardKey,
+  makeSessionTitle,
+  nextReturnDueAt,
   type LearningSession,
 } from '@/lib/sessions'
 
@@ -119,6 +121,76 @@ describe('learning sessions', () => {
   it('keeps the resume-done flag across reloads', () => {
     saveSession(makeSession({ resumeDone: true }))
     expect(getSession('s1')?.resumeDone).toBe(true)
+  })
+
+  it('makes a long topic title end at a word boundary, not mid-word', () => {
+    const longMessage =
+      'Teach me how to make a monthly budget. I am a complete beginner and want to save for an apartment without cutting words.'
+    const title = makeSessionTitle(longMessage)
+    expect(title.length).toBeLessThanOrEqual(81)
+    expect(title.endsWith('…')).toBe(true)
+    const lastWord = title.slice(0, -1).split(' ').pop() ?? ''
+    expect(lastWord).toMatch(/^[A-Za-z]+$/)
+
+    const shortTitle = makeSessionTitle('  Teach me budgeting  ')
+    expect(shortTitle).toBe('Teach me budgeting')
+    expect(makeSessionTitle('   ')).toBe('New learning chat')
+  })
+
+  it('repairs an old 70-character title that was cut mid-word', () => {
+    const full = 'Teach me how to make a monthly budget. I am a complete beginner and want to save for an apartment.'
+    const oldCut = full.slice(0, 70)
+    expect(oldCut.endsWith('wa')).toBe(true)
+    window.localStorage.setItem(
+      'everyday-teacher:sessions',
+      JSON.stringify([
+        {
+          id: 'old-title',
+          title: oldCut,
+          createdAt: 1,
+          updatedAt: 1,
+          messages: [{ role: 'user', content: full }],
+          nodes: [],
+          evidence: [],
+          task: null,
+          cards: [],
+          mastered: false,
+        },
+      ])
+    )
+    const repaired = getSession('old-title')?.title ?? ''
+    expect(repaired.endsWith('wa')).toBe(false)
+    expect(repaired.endsWith('…')).toBe(true)
+    expect(repaired).toContain('beginner')
+  })
+
+  it('marks a return due from the day after the last answer and keeps flow state', () => {
+    const answeredAt = new Date(2026, 11, 30, 10, 0).getTime()
+    saveSession(
+      makeSession({
+        evidence: [
+          {
+            nodeId: 'n1',
+            answer: 'Rent is fixed',
+            reasoning: 'It repeats',
+            confidence: 'Medium',
+            date: answeredAt,
+            result: 'Not yet',
+          },
+        ],
+        flow: {
+          kind: 'return',
+          nodeId: 'n1',
+          stage: 'explain',
+          pastAnswer: 'Rent is fixed',
+          startedAt: 5,
+        },
+      })
+    )
+    const session = getSession('s1')
+    expect(session?.returnDueAt).toBe(nextReturnDueAt(answeredAt))
+    expect(session?.flow?.kind).toBe('return')
+    expect(session?.flow?.stage).toBe('explain')
   })
 
   it('deletes a session', () => {

@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { PageShell } from "@/components/ui/page-shell"
+import { collectOpenItems, type OpenItem } from "@/lib/revision"
 import {
   cardKey,
   collectCards,
@@ -15,6 +16,7 @@ import {
 } from "@/lib/sessions"
 
 export default function ReviewPage() {
+  const [openItems, setOpenItems] = useState<OpenItem[]>([])
   const [cards, setCards] = useState<Flashcard[]>([])
   const [dueCards, setDueCards] = useState<Flashcard[]>([])
   const [totalCards, setTotalCards] = useState(0)
@@ -29,6 +31,7 @@ export default function ReviewPage() {
     pruneReviewState(sessions)
     const all = collectCards(sessions)
     const due = getDueCards(sessions)
+    setOpenItems(collectOpenItems(sessions))
     setTotalCards(all.length)
     setDueCards(due)
     setCards(due)
@@ -80,102 +83,174 @@ export default function ReviewPage() {
 
   return (
     <PageShell
-      eyebrow="Spaced review"
-      title="Review"
-      description="Short reviews of cards from your lessons help you remember them for longer."
+      eyebrow="Revision"
+      title="Revision"
+      description="Open items to revise, and saved cards to keep fresh. Nothing here is a score."
       actions={
         <span className="badge h-11 px-4">
-          {loaded ? `${totalCards} saved` : "Loading"}
+          {loaded ? `${openItems.length} open · ${totalCards} saved` : "Loading"}
         </span>
       }
     >
-      <section className="panel px-5 py-7 sm:px-8 md:px-10 md:py-9">
-        {!loaded ? (
-          <p role="status" className="text-center text-[15px] text-stone">
-            Loading your cards…
-          </p>
-        ) : totalCards === 0 ? (
-          <div className="flex flex-col items-center py-8 text-center md:py-10">
-            <h2 className="t-title">No cards yet.</h2>
-            <p className="t-body mt-2 max-w-[400px] text-stone">
-              When you learn a topic, the teacher saves key ideas as flashcards.
-              They show up here for review.
-            </p>
-            <Link href="/" className="btn-primary mt-6">
-              Start learning
-            </Link>
-          </div>
-        ) : dueCards.length === 0 || finished ? (
-          <div className="flex flex-col items-center py-8 text-center md:py-10">
-            <h2 className="t-title">
-              {finished && reviewedCount > 0 ? "Review complete." : "You are all caught up."}
-            </h2>
-            <p className="t-body mt-2 max-w-[420px] text-stone">
-              {reviewedCount > 0
-                ? `You reviewed ${reviewedCount} ${reviewedCount === 1 ? "card" : "cards"}. Cards marked "Again" come back in a few minutes.`
-                : "No cards are due right now."}
-              {upcoming ? ` Next review: ${upcoming}.` : ""}
-            </p>
-            <div className="mt-6 flex flex-wrap justify-center gap-2">
-              {dueCards.length > 0 && (
-                <button type="button" onClick={refresh} className="btn-primary">
-                  Review again
-                </button>
-              )}
-              <Link href="/" className="btn-secondary">
-                Back to Learn
-              </Link>
+      <div className="space-y-5">
+        <section className="panel p-5 md:p-6" aria-label="Open items">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <p className="eyebrow">Open items</p>
+              <p className="mt-1.5 max-w-[500px] text-[14px] leading-[1.55] text-stone">
+                Nodes whose last result was not solid. Revise one: explain the idea in your own words,
+                then handle one fresh case. It leaves this list only after both.
+              </p>
             </div>
-          </div>
-        ) : (
-          <div className="mx-auto max-w-[620px]">
-            <div className="mb-2.5 flex items-center justify-between text-[13px] text-stone">
-              <span>
-                Card <span className="tabular">{index + 1}</span> of{" "}
-                <span className="tabular">{cards.length}</span>
+            {loaded && openItems.length > 0 && (
+              <span className="tabular text-[12px] text-stone">
+                {openItems.length} open
               </span>
-              <span>
-                Reviewed <span className="tabular">{reviewedCount}</span>
-              </span>
-            </div>
-            <div className="mb-5 h-1 w-full overflow-hidden rounded-full bg-night-2" aria-hidden="true">
-              <div className="h-full rounded-full bg-cream transition-all" style={{ width: `${progress}%` }} />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setRevealed((r) => !r)}
-              aria-label={revealed ? "Hide answer" : "Reveal answer"}
-              className="flex min-h-[220px] w-full flex-col items-center justify-center rounded-[20px] border border-line bg-night-2 px-6 py-8 text-center transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
-            >
-              <span className="eyebrow mb-3">{revealed ? "Answer" : "Question"}</span>
-              <span className="break-words text-[22px] leading-snug text-cream md:text-[24px]">
-                {revealed ? current?.a : current?.q}
-              </span>
-              {!revealed && (
-                <span className="mt-5 text-[13px] text-stone-dark">
-                  Think of the answer, then open it to check
-                </span>
-              )}
-            </button>
-
-            {revealed ? (
-              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => answer("again")} className="btn-secondary flex-1">
-                  Again
-                </button>
-                <button type="button" onClick={() => answer("got")} className="btn-primary flex-1">
-                  Got it
-                </button>
-              </div>
-            ) : (
-              <button type="button" onClick={() => setRevealed(true)} className="btn-primary mt-4 w-full">
-                Show answer
-              </button>
             )}
           </div>
-        )}
-      </section>
+
+          {!loaded ? (
+            <p role="status" aria-live="polite" className="mt-5 text-[14px] text-stone">
+              Loading open items…
+            </p>
+          ) : openItems.length === 0 ? (
+            <p className="mt-5 rounded-[16px] border border-line bg-night-2 px-4 py-4 text-[14px] leading-[1.55] text-cream-muted">
+              No open items right now. When a node gets Nearly there, Not yet, Not sure, or A mix-up,
+              it appears here.
+            </p>
+          ) : (
+            <ul className="mt-5 divide-y divide-line border-t border-line">
+              {openItems.map((item) => (
+                <li
+                  key={`${item.sessionId}:${item.nodeId}`}
+                  className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="break-words text-[16px] font-medium leading-snug text-cream">
+                      {item.nodeTitle}
+                    </p>
+                    <p className="mt-1 break-words text-[13px] leading-snug text-stone">
+                      {item.sessionTitle}
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <span className="badge px-2.5 py-1 text-[12px]">{item.lastResult}</span>
+                      <span className="text-[13px] text-stone">
+                        Last result <span className="tabular">{new Date(item.date).toLocaleDateString()}</span>
+                      </span>
+                    </div>
+                  </div>
+                  <Link
+                    href={`/?session=${item.sessionId}&revise=${item.nodeIndex}`}
+                    className="btn-primary min-h-[44px] shrink-0 px-5 text-[14px]"
+                  >
+                    Revise this node
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="panel px-5 py-7 sm:px-8 md:px-10 md:py-9" aria-label="Saved cards">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="eyebrow">Saved cards</p>
+              <p className="mt-1.5 text-[14px] leading-[1.55] text-stone">
+                Short question and answer cards from your lessons.
+              </p>
+            </div>
+            <span className="tabular text-[12px] text-stone">
+              {loaded ? `${totalCards} saved` : "Loading"}
+            </span>
+          </div>
+
+          {!loaded ? (
+            <p role="status" className="text-center text-[15px] text-stone">
+              Loading your cards…
+            </p>
+          ) : totalCards === 0 ? (
+            <div className="flex flex-col items-center py-8 text-center md:py-10">
+              <h2 className="t-title">No cards yet.</h2>
+              <p className="t-body mt-2 max-w-[400px] text-stone">
+                When you learn a topic, the teacher saves key ideas as flashcards. They show up here for
+                review.
+              </p>
+              <Link href="/" className="btn-primary mt-6">
+                Start learning
+              </Link>
+            </div>
+          ) : dueCards.length === 0 || finished ? (
+            <div className="flex flex-col items-center py-8 text-center md:py-10">
+              <h2 className="t-title">
+                {finished && reviewedCount > 0 ? "Review complete." : "You are all caught up."}
+              </h2>
+              <p className="t-body mt-2 max-w-[420px] text-stone">
+                {reviewedCount > 0
+                  ? `You reviewed ${reviewedCount} ${reviewedCount === 1 ? "card" : "cards"}. Cards marked "Again" come back in a few minutes.`
+                  : "No cards are due right now."}
+                {upcoming ? ` Next review: ${upcoming}.` : ""}
+              </p>
+              <div className="mt-6 flex flex-wrap justify-center gap-2">
+                {dueCards.length > 0 && (
+                  <button type="button" onClick={refresh} className="btn-primary">
+                    Review again
+                  </button>
+                )}
+                <Link href="/" className="btn-secondary">
+                  Back to Learn
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto max-w-[620px]">
+              <div className="mb-2.5 flex items-center justify-between text-[13px] text-stone">
+                <span>
+                  Card <span className="tabular">{index + 1}</span> of{" "}
+                  <span className="tabular">{cards.length}</span>
+                </span>
+                <span>
+                  Reviewed <span className="tabular">{reviewedCount}</span>
+                </span>
+              </div>
+              <div className="mb-5 h-1 w-full overflow-hidden rounded-full bg-night-2" aria-hidden="true">
+                <div className="h-full rounded-full bg-cream transition-all" style={{ width: `${progress}%` }} />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setRevealed((r) => !r)}
+                aria-label={revealed ? "Hide answer" : "Reveal answer"}
+                className="flex min-h-[220px] w-full flex-col items-center justify-center rounded-[20px] border border-line bg-night-2 px-6 py-8 text-center transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+              >
+                <span className="eyebrow mb-3">{revealed ? "Answer" : "Question"}</span>
+                <span className="break-words text-[22px] leading-snug text-cream md:text-[24px]">
+                  {revealed ? current?.a : current?.q}
+                </span>
+                {!revealed && (
+                  <span className="mt-5 text-[13px] text-stone-dark">
+                    Think of the answer, then open it to check
+                  </span>
+                )}
+              </button>
+
+              {revealed ? (
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                  <button type="button" onClick={() => answer("again")} className="btn-secondary flex-1">
+                    Again
+                  </button>
+                  <button type="button" onClick={() => answer("got")} className="btn-primary flex-1">
+                    Got it
+                  </button>
+                </div>
+              ) : (
+                <button type="button" onClick={() => setRevealed(true)} className="btn-primary mt-4 w-full">
+                  Show answer
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
     </PageShell>
   )
 }

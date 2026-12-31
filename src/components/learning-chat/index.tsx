@@ -21,6 +21,7 @@ import {
   getNextMoveOptions,
   isResultWord,
   masteredCount,
+  mergeMeta,
   shakyCount,
   type Confidence,
   type EvidenceRecord,
@@ -28,10 +29,20 @@ import {
   type NextMoveId,
 } from "@/lib/mastery"
 import {
+  buildReturnPrompt,
+  buildRevisionPrompt,
+  isReturnDue,
+  makeReturnFlow,
+  makeRevisionFlow,
+  nextReturnDueAt,
+} from "@/lib/revision"
+import {
   getSession,
+  makeSessionTitle,
   newSessionId,
   saveSession,
   type ChatTurn,
+  type LearningFlow,
   type LearningSession,
 } from "@/lib/sessions"
 
@@ -56,10 +67,18 @@ interface CheckResultPayload {
   confidence: Confidence
 }
 
+interface RevisionCasePayload {
+  nodeIndex: number
+  nodeTitle: string
+  explanation: string
+  kind: "return" | "revision"
+}
+
 interface RequestOptions {
   resume?: boolean
   checkResult?: CheckResultPayload
   nextMove?: NextMoveId
+  revisionCase?: RevisionCasePayload
 }
 
 const RESULT_LINE =
@@ -82,6 +101,8 @@ export function LearningChat() {
   const [isLoading, setIsLoading] = useState(false)
   const [loadingLabel, setLoadingLabel] = useState("Working…")
   const [error, setError] = useState<string | null>(null)
+  const [flow, setFlow] = useState<LearningFlow | null>(null)
+  const [returnDueAt, setReturnDueAt] = useState<number | null>(null)
   const [ready, setReady] = useState(false)
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
   const [showCards, setShowCards] = useState(false)
@@ -97,6 +118,7 @@ export function LearningChat() {
     const params = new URLSearchParams(window.location.search)
     const id = params.get("session")
     const wantsContinue = params.get("continue") === "1"
+    const reviseParam = params.get("revise")
     if (id) {
       const session = getSession(id)
       if (session) {
@@ -136,23 +158,99 @@ export function LearningChat() {
           mastered: derived.mastered || session.mastered,
         }
 
+        const now = Date.now()
+        const savedFlow = session.flow ?? null
+        const cleanUrl = `/?session=${session.id}`
+
+        const openFlowView = (
+          nextTurns: ChatTurn[],
+          nextState: LessonState,
+          nextFlow: LearningFlow,
+          overrides: { resumeDone?: boolean } = {}
+        ) => {
+          window.history.replaceState(null, "", cleanUrl)
+          setSessionId(session.id)
+          setTurns(nextTurns)
+          setLessonState(nextState)
+          setEvidence(session.evidence)
+          setFlow(nextFlow)
+          setReturnDueAt(session.returnDueAt ?? null)
+          setReady(true)
+          persist(session.id, nextTurns, nextState, session.evidence, {
+            flow: nextFlow,
+            resumeDone: overrides.resumeDone,
+          })
+        }
+
+        // Revision from the Revision page: start a short chat on one node with
+        // no API call. The learner explains it first; then one fresh case runs.
+        if (reviseParam !== null) {
+          const reviseIndex = Number(reviseParam)
+          const node = Number.isInteger(reviseIndex) ? session.nodes[reviseIndex] : undefined
+          if (node) {
+            const revisionFlow = makeRevisionFlow(node.id, node.title, now)
+            const promptTurn: ChatTurn = {
+              role: "assistant",
+              content: buildRevisionPrompt(node.title),
+              meta: { phase: "teach", flow: "revision" },
+            }
+            const nextTurns = [...loadedTurns, promptTurn]
+            const nextState = mergeMeta(withStored, promptTurn.meta as any)
+            openFlowView(nextTurns, nextState, revisionFlow)
+            return
+          }
+        }
+
+        // Later-day spaced return: bring back their own past answer and ask the
+        // exact question before any new teaching on that node. This is local,
+        // so a plain reload still never calls the teacher.
+        const checkOpen = getCheckProgress(loadedTurns).open
+        const lastEvidence = session.evidence[session.evidence.length - 1]
+        if (
+          wantsContinue &&
+          !savedFlow &&
+          !checkOpen &&
+          lastEvidence &&
+          isReturnDue(session, now)
+        ) {
+          const node =
+            session.nodes.find((n) => n.id === lastEvidence.nodeId) ??
+            session.nodes.find((n) => n.state !== "mastered")
+          if (node) {
+            const returnFlow = makeReturnFlow(node.id, node.title, lastEvidence.answer, now)
+            const promptTurn: ChatTurn = {
+              role: "assistant",
+              content: buildReturnPrompt(lastEvidence.answer),
+              meta: { phase: "teach", flow: "return" },
+            }
+            const nextTurns = [...loadedTurns, promptTurn]
+            const nextState = mergeMeta(withStored, promptTurn.meta as any)
+            openFlowView(nextTurns, nextState, returnFlow, { resumeDone: true })
+            return
+          }
+        }
+
         // A plain open or reload never calls the teacher. Only Continue from
-        // My Learning asks for a recap, and only once per session.
+        // My Learning asks for a recap, and only once per session. A saved flow
+        // or a spaced return open never starts a new recap.
         const shouldResume =
           wantsContinue &&
+          !savedFlow &&
           loadedTurns.length > 0 &&
           !session.mastered &&
           !session.resumeDone &&
           resumedForSessionRef.current !== session.id
 
-        if (wantsContinue) {
-          window.history.replaceState(null, "", `/?session=${session.id}`)
+        if (wantsContinue || reviseParam !== null) {
+          window.history.replaceState(null, "", cleanUrl)
         }
 
         setSessionId(session.id)
         setTurns(loadedTurns)
         setLessonState(withStored)
         setEvidence(session.evidence)
+        setFlow(savedFlow)
+        setReturnDueAt(session.returnDueAt ?? null)
         setReady(true)
 
         if (shouldResume) {
@@ -198,15 +296,17 @@ export function LearningChat() {
       messages: ChatTurn[],
       state: LessonState,
       savedEvidence: EvidenceRecord[],
-      resumeDoneOverride?: boolean
+      overrides: {
+        resumeDone?: boolean
+        flow?: LearningFlow | null
+        returnDueAt?: number | null
+      } = {}
     ): string => {
       const existing = id ? getSession(id) : null
       const firstUser = messages.find((m) => m.role === "user")
       const idToUse = id || newSessionId()
       const now = Date.now()
-      const title = firstUser
-        ? firstUser.content.trim().slice(0, 70) || "New learning chat"
-        : "New learning chat"
+      const title = firstUser ? makeSessionTitle(firstUser.content) : "New learning chat"
       const session: LearningSession = {
         id: idToUse,
         title,
@@ -218,7 +318,12 @@ export function LearningChat() {
         task: state.task,
         cards: state.cards,
         mastered: state.mastered,
-        resumeDone: resumeDoneOverride ?? existing?.resumeDone ?? false,
+        resumeDone: overrides.resumeDone ?? existing?.resumeDone ?? false,
+        returnDueAt:
+          overrides.returnDueAt !== undefined
+            ? overrides.returnDueAt
+            : existing?.returnDueAt ?? null,
+        flow: overrides.flow !== undefined ? overrides.flow : existing?.flow ?? null,
       }
       saveSession(session)
       return idToUse
@@ -234,6 +339,8 @@ export function LearningChat() {
     setEvidence([])
     setInput("")
     setError(null)
+    setFlow(null)
+    setReturnDueAt(null)
     setShowCards(false)
     setMapOpen(false)
     if (typeof window !== "undefined") {
@@ -255,6 +362,7 @@ export function LearningChat() {
         resume: options.resume === true,
         checkResult: options.checkResult,
         nextMove: options.nextMove,
+        revisionCase: options.revisionCase,
         mastery: buildMasteryPayload(stateForRequest),
         aiConfig: loadAIConfig(),
         profile: loadLearnerProfile(),
@@ -289,7 +397,12 @@ export function LearningChat() {
     baseState: LessonState,
     id: string | null,
     evidenceBase: EvidenceRecord[],
-    options: { resumeDone?: boolean; allowResult?: boolean } = {}
+    options: {
+      resumeDone?: boolean
+      allowResult?: boolean
+      flow?: LearningFlow | null
+      returnDueAt?: number | null
+    } = {}
   ) => {
     let { text, meta } = splitTeacherReply(raw)
 
@@ -332,10 +445,30 @@ export function LearningChat() {
       if (nodeId) nextEvidence = attachEvidenceResult(evidenceBase, nodeId, meta.resultWord)
     }
 
+    // A revision or spaced return ends when the fresh case gets its result.
+    // Only the fresh-case path can reach a result after the explanation.
+    let nextFlow = options.flow !== undefined ? options.flow : flow
+    if (nextFlow && isResultWord(meta.resultWord) && nextFlow.explanation) {
+      const flowNodeIndex = nextState.nodes.findIndex((n) => n.id === nextFlow?.nodeId)
+      const resultIndex =
+        typeof meta.checkNode === "number" ? meta.checkNode : nextState.checkNode
+      if (flowNodeIndex >= 0 && (resultIndex === null || resultIndex === flowNodeIndex)) {
+        nextFlow = null
+      }
+    }
+    const nextReturnDueAt =
+      options.returnDueAt !== undefined ? options.returnDueAt : returnDueAt
+
     setTurns(nextTurns)
     setLessonState(nextState)
     setEvidence(nextEvidence)
-    const savedId = persist(id, nextTurns, nextState, nextEvidence, options.resumeDone)
+    setFlow(nextFlow)
+    setReturnDueAt(nextReturnDueAt)
+    const savedId = persist(id, nextTurns, nextState, nextEvidence, {
+      resumeDone: options.resumeDone,
+      flow: nextFlow,
+      returnDueAt: nextReturnDueAt,
+    })
     if (savedId && savedId !== id) {
       setSessionId(savedId)
       window.history.replaceState(null, "", `/?session=${savedId}`)
@@ -365,12 +498,82 @@ export function LearningChat() {
     }
   }
 
+  // The learner explained the idea (or what they would change and why).
+  // Save that answer, then ask for one fresh case on the same node.
+  const submitFlowExplanation = async (text: string) => {
+    if (!flow || flow.stage !== "explain" || isLoading) return
+    const nodeIndex = lessonState.nodes.findIndex((n) => n.id === flow.nodeId)
+    const node = nodeIndex >= 0 ? lessonState.nodes[nodeIndex] : undefined
+    if (!node) {
+      setFlow(null)
+      return
+    }
+    const now = Date.now()
+    const dueAt = nextReturnDueAt(now)
+    const caseFlow: LearningFlow = { ...flow, stage: "case", explanation: text }
+    const userTurn: ChatTurn = { role: "user", content: text }
+    const history: ChatTurn[] = [...turns, userTurn]
+    let nextEvidence = evidence
+    if (flow.kind === "return") {
+      const prior = [...evidence].reverse().find((record) => record.nodeId === flow.nodeId)
+      const record: Omit<EvidenceRecord, "result"> = {
+        nodeId: flow.nodeId,
+        answer: text,
+        reasoning: text,
+        confidence: prior?.confidence ?? "Medium",
+        date: now,
+        process: "Spaced return · what they would change and why",
+      }
+      if (node.title) record.nodeTitle = node.title
+      nextEvidence = appendEvidence(evidence, record)
+    }
+
+    setError(null)
+    setTurns(history)
+    setInput("")
+    setEvidence(nextEvidence)
+    setFlow(caseFlow)
+    setReturnDueAt(dueAt)
+    setIsLoading(true)
+    setLoadingLabel("Writing a fresh case…")
+    persist(sessionId, history, lessonState, nextEvidence, { flow: caseFlow, returnDueAt: dueAt })
+
+    try {
+      const raw = await requestReply(history, lessonState, {
+        revisionCase: {
+          nodeIndex,
+          nodeTitle: node.title,
+          explanation: text,
+          kind: flow.kind,
+        },
+      })
+      applyReply(history, raw, lessonState, sessionId, nextEvidence, {
+        flow: caseFlow,
+        returnDueAt: dueAt,
+      })
+    } catch (err: any) {
+      setError(describeError(err))
+      setTurns(turns)
+      setEvidence(evidence)
+      setFlow(flow)
+      setReturnDueAt(returnDueAt)
+      setInput(text)
+      persist(sessionId, turns, lessonState, evidence, { flow, returnDueAt })
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
   const send = async (
     rawText: string,
     options: { visibleText?: string; nextMove?: NextMoveId } = {}
   ) => {
     const text = rawText.trim()
     if (!text || isLoading) return
+    if (flow && flow.stage === "explain") {
+      await submitFlowExplanation(text)
+      return
+    }
 
     setError(null)
     const checkBefore = getCheckProgress(turns)
@@ -421,12 +624,14 @@ export function LearningChat() {
     const process = `Typed in the chat · ${countWords(submission.answer)} word answer, ${countWords(
       submission.reasoning
     )} words of reasoning`
+    const now = Date.now()
+    const dueAt = nextReturnDueAt(now)
     const record: Omit<EvidenceRecord, "result"> = {
       nodeId: node?.id ?? `n${submission.nodeIndex + 1}`,
       answer: submission.answer,
       reasoning: submission.reasoning,
       confidence: submission.confidence,
-      date: Date.now(),
+      date: now,
       process,
     }
     if (node?.title) record.nodeTitle = node.title
@@ -436,6 +641,7 @@ export function LearningChat() {
     const history: ChatTurn[] = [...turns, userTurn]
     setTurns(history)
     setEvidence(nextEvidence)
+    setReturnDueAt(dueAt)
     setIsLoading(true)
     setLoadingLabel("Marking your evidence…")
 
@@ -448,11 +654,15 @@ export function LearningChat() {
           confidence: submission.confidence,
         },
       })
-      applyReply(history, raw, lessonState, sessionId, nextEvidence, { allowResult: true })
+      applyReply(history, raw, lessonState, sessionId, nextEvidence, {
+        allowResult: true,
+        returnDueAt: dueAt,
+      })
     } catch (err: any) {
       setError(describeError(err))
       setTurns((prev) => prev.slice(0, -1))
       setEvidence(evidence)
+      setReturnDueAt(returnDueAt)
     } finally {
       setIsLoading(false)
     }
@@ -548,6 +758,9 @@ export function LearningChat() {
 
   const check = getCheckProgress(turns)
   const composerLocked = check.open && check.stage === "confidence"
+  const flowNodeIndex = flow ? lessonState.nodes.findIndex((n) => n.id === flow.nodeId) : -1
+  const flowNode = flowNodeIndex >= 0 ? lessonState.nodes[flowNodeIndex] : null
+  const flowExplain = Boolean(flow && flow.stage === "explain" && flowNode)
   const nextMoveOptions = getNextMoveOptions(lessonState)
   const hasConversation = turns.length > 0
   const hasNodes = lessonState.nodes.length > 0
@@ -582,13 +795,17 @@ export function LearningChat() {
     }
   }
 
-  const composerPlaceholder = composerLocked
-    ? "Pick your confidence above."
-    : check.open && check.stage === "answer"
-      ? "Write your answer..."
-      : check.open && check.stage === "reasoning"
-        ? "Explain your reasoning..."
-        : "Tell the teacher what you want to learn..."
+  const composerPlaceholder = flow && flow.stage === "explain"
+    ? flow.kind === "return"
+      ? "Type what you would change, and why..."
+      : "Explain it in your own words..."
+    : composerLocked
+      ? "Pick your confidence above."
+      : check.open && check.stage === "answer"
+        ? "Write your answer..."
+        : check.open && check.stage === "reasoning"
+          ? "Explain your reasoning..."
+          : "Tell the teacher what you want to learn..."
 
   return (
     <>
@@ -721,7 +938,11 @@ export function LearningChat() {
                 <div key={index} className="group max-w-[95%]">
                   <div className="mb-1 flex items-center justify-between gap-3">
                     <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-stone">
-                      Teacher
+                      {turn.meta?.flow === "return"
+                        ? "Spaced return"
+                        : turn.meta?.flow === "revision"
+                          ? "Revision"
+                          : "Teacher"}
                     </span>
                     <div className="flex items-center gap-1 opacity-100 transition-opacity focus-within:opacity-100 md:opacity-0 md:group-hover:opacity-100">
                       <button
@@ -731,7 +952,7 @@ export function LearningChat() {
                       >
                         {copiedIndex === index ? "Copied" : "Copy"}
                       </button>
-                      {isLast && !isLoading && (
+                      {isLast && !isLoading && !flow && (
                         <button
                           type="button"
                           onClick={regenerate}
@@ -799,6 +1020,30 @@ export function LearningChat() {
             </div>
           )}
 
+          {/* Spaced return or revision: the learner explains first */}
+          {flowExplain && flow && (
+            <div className="border-t border-line px-4 py-4 md:px-6">
+              <div className="panel-soft p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="eyebrow">
+                    {flow.kind === "return" ? "Spaced return" : "Revision"}
+                  </span>
+                  <span className="tabular text-[12px] text-stone">
+                    Node {flowNodeIndex + 1} of {lessonState.nodes.length}
+                  </span>
+                </div>
+                <p className="mt-2 text-[14px] leading-[1.55] text-cream-muted">
+                  {flow.kind === "return"
+                    ? "Answer in the chat: what would you change, and why?"
+                    : "Explain this idea in the chat, in your own words. Then you will get one fresh case."}
+                </p>
+                <p className="mt-2 text-[12px] leading-[1.5] text-stone">
+                  The node {flowNode ? `“${flowNode.title}”` : ""} stays open until you explain it and handle one fresh case.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Evidence check controls stay above the composer */}
           {check.open && (
             <div className="border-t border-line px-4 py-4 md:px-6">
@@ -857,7 +1102,7 @@ export function LearningChat() {
           )}
 
           {/* Quick actions */}
-          {hasConversation && !check.open && lessonState.phase !== "result" && (
+          {hasConversation && !check.open && !flow && lessonState.phase !== "result" && (
             <div className="flex flex-wrap gap-2 border-t border-line px-4 py-2.5 md:px-6">
               {QUICK_ACTIONS.map((action) => (
                 <button

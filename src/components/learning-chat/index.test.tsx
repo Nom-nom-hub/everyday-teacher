@@ -1,8 +1,9 @@
 import React from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { LearningChat } from '@/components/learning-chat'
-import { getSession, saveSession, type LearningSession } from '@/lib/sessions'
+import { collectOpenItems } from '@/lib/revision'
+import { getSession, loadSessions, saveSession, type LearningSession } from '@/lib/sessions'
 
 vi.mock('next/link', () => ({
   default: ({ children, href, ...props }: any) => (
@@ -121,5 +122,189 @@ describe('LearningChat reload and resume', () => {
     await waitFor(() => expect(window.location.search).toBe('?session=s1'))
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the spaced return prompt on a later-day Continue and updates evidence with the answer', async () => {
+    const old = Date.now() - 2 * 24 * 60 * 60 * 1000
+    const past = 'Rent and my phone bill are fixed costs.'
+    saveSession(
+      savedSession({
+        messages: [
+          { role: 'user', content: 'Teach me budgeting' },
+          {
+            role: 'assistant',
+            content: 'Plan and task.',
+            meta: { milestones: ['Tell fixed costs'], phase: 'check', checkNode: 0 },
+          },
+          { role: 'user', content: past },
+          { role: 'user', content: 'They repeat every month.' },
+          { role: 'user', content: 'Confidence: Medium' },
+          {
+            role: 'assistant',
+            content: '**Result: Solid** Good.',
+            meta: {
+              phase: 'result',
+              checkNode: 0,
+              resultWord: 'Solid',
+              nodes: [{ index: 0, state: 'mastered' }],
+            },
+          },
+        ],
+        nodes: [
+          { id: 'n1', title: 'Tell fixed costs', state: 'mastered', lastResult: 'Solid', retries: 0 },
+        ],
+        evidence: [
+          {
+            nodeId: 'n1',
+            nodeTitle: 'Tell fixed costs',
+            answer: past,
+            reasoning: 'They repeat every month.',
+            confidence: 'Medium',
+            date: old,
+            result: 'Solid',
+          },
+        ],
+        returnDueAt: Date.now() - 1000,
+      })
+    )
+    window.history.replaceState(null, '', '/?session=s1&continue=1')
+    fetchMock.mockImplementation(async (_url: string, init: any) => {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      expect(body.revisionCase).toMatchObject({ nodeIndex: 0, kind: 'return' })
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content:
+                  'Fresh return case: Which cost is fixed?\n<!--meta {"phase":"check","checkNode":0}-->',
+              },
+            },
+          ],
+        }),
+      }
+    })
+
+    render(<LearningChat />)
+    expect(await screen.findAllByText(new RegExp(past.slice(0, 18)))).not.toHaveLength(0)
+    expect(screen.getAllByText(/What would you change, and why\?/).length).toBeGreaterThan(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(window.location.search).toBe('?session=s1')
+    expect(getSession('s1')?.flow).toMatchObject({ kind: 'return', stage: 'explain' })
+
+    fireEvent.change(screen.getByLabelText('What do you want to learn?'), {
+      target: { value: 'I would add that groceries change each week, so they are variable.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    expect(await screen.findByText(/Fresh return case: Which cost is fixed\?/)).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const after = getSession('s1')
+    expect(after?.flow).toMatchObject({ kind: 'return', stage: 'case' })
+    expect(after?.evidence).toHaveLength(2)
+    expect(after?.evidence[1].answer).toContain('groceries change each week')
+    expect(after?.returnDueAt).toBeGreaterThan(Date.now())
+  })
+
+  it('keeps an open item until the learner explains it and then handles a fresh case', async () => {
+    const old = Date.now() - 3 * 24 * 60 * 60 * 1000
+    saveSession(
+      savedSession({
+        messages: [
+          { role: 'user', content: 'Teach me budgeting' },
+          {
+            role: 'assistant',
+            content: 'Plan and task.',
+            meta: { milestones: ['Tell fixed costs'], phase: 'check', checkNode: 0 },
+          },
+          { role: 'user', content: 'Rent is a cost.' },
+          { role: 'user', content: 'It is paid once.' },
+          { role: 'user', content: 'Confidence: Medium' },
+          {
+            role: 'assistant',
+            content: '**Result: Not yet** Look again at fixed costs.',
+            meta: {
+              phase: 'result',
+              checkNode: 0,
+              resultWord: 'Not yet',
+              nodes: [{ index: 0, state: 'shaky' }],
+            },
+          },
+        ],
+        nodes: [
+          { id: 'n1', title: 'Tell fixed costs', state: 'shaky', lastResult: 'Not yet', retries: 1 },
+        ],
+        evidence: [
+          {
+            nodeId: 'n1',
+            nodeTitle: 'Tell fixed costs',
+            answer: 'Rent is a cost.',
+            reasoning: 'It is paid once.',
+            confidence: 'Medium',
+            date: old,
+            result: 'Not yet',
+          },
+        ],
+        returnDueAt: Date.now() + 24 * 60 * 60 * 1000,
+      })
+    )
+    expect(collectOpenItems(loadSessions())).toHaveLength(1)
+    window.history.replaceState(null, '', '/?session=s1&revise=0')
+
+    fetchMock.mockImplementation(async (_url: string, init: any) => {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      const reply = (content: string) => ({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content } }] }),
+      })
+      if (body.revisionCase) {
+        expect(body.revisionCase).toMatchObject({ nodeIndex: 0, kind: 'revision' })
+        return reply(
+          'Fresh case: Is rent a fixed or variable cost?\n<!--meta {"phase":"check","checkNode":0}-->'
+        )
+      }
+      if (body.checkResult) {
+        return reply(
+          '**Result: Solid** You explained it and handled the fresh case.\n<!--meta {"phase":"result","checkNode":0,"resultWord":"Solid","nodes":[{"index":0,"state":"mastered"}]}-->'
+        )
+      }
+      return reply('Thanks.\n<!--meta {"phase":"checking","checkNode":0}-->')
+    })
+
+    render(<LearningChat />)
+    expect(await screen.findAllByText(/Let's revise/)).not.toHaveLength(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(window.location.search).toBe('?session=s1')
+
+    const input = () => screen.getByLabelText('What do you want to learn?') as HTMLTextAreaElement
+
+    // Step 1: explain in their own words. The item must stay open.
+    fireEvent.change(input(), {
+      target: { value: 'A fixed cost stays the same each month, like rent.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText(/Fresh case: Is rent a fixed or variable cost\?/)).toBeTruthy()
+    expect(getSession('s1')?.flow?.stage).toBe('case')
+    expect(collectOpenItems(loadSessions())).toHaveLength(1)
+
+    // Step 2: handle the fresh case: answer, reasoning, confidence.
+    fireEvent.change(input(), {
+      target: { value: 'Rent is a fixed cost because it repeats every month.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(input().placeholder).toBe('Explain your reasoning...'))
+    fireEvent.change(input(), {
+      target: { value: 'Because the same amount is due each month.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(input().disabled).toBe(true))
+    fireEvent.click(screen.getByRole('button', { name: 'Medium' }))
+
+    await waitFor(() => expect(getSession('s1')?.nodes[0].lastResult).toBe('Solid'))
+    expect(getSession('s1')?.nodes[0].state).toBe('mastered')
+    expect(getSession('s1')?.flow).toBeNull()
+    expect(collectOpenItems(loadSessions())).toEqual([])
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 })
