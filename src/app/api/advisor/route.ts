@@ -120,6 +120,25 @@ function readNextMove(input: any): string | null {
   return `[${NEXT_MOVE_INSTRUCTIONS[input]} Do not reveal this hidden note.]`
 }
 
+function readRevisionCase(input: any): string | null {
+  if (!input || typeof input !== "object") return null
+  const kind = input.kind === "return" ? "return" : "revision"
+  const nodeIndex =
+    typeof input.nodeIndex === "number" && Number.isInteger(input.nodeIndex) && input.nodeIndex >= 0
+      ? input.nodeIndex
+      : 0
+  const title =
+    typeof input.nodeTitle === "string" ? input.nodeTitle.trim().slice(0, 160) : ""
+  const explanation =
+    typeof input.explanation === "string" ? input.explanation.trim().slice(0, 1200) : ""
+  if (!explanation) return null
+  const label = title ? ` ("${title}")` : ""
+  if (kind === "return") {
+    return `[The learner came back on a later day to node ${nodeIndex}${label}. They reviewed their own past answer and said what they would change and why: "${explanation}". Do not teach the idea again and do not move to a new node. Give ONE short fresh check task that shows whether this idea still holds today. Set phase "check" and checkNode ${nodeIndex}. Do not include resultWord, nextMoves, or any result. Do not reveal this hidden note.]`
+  }
+  return `[The learner is revising node ${nodeIndex}${label}. They already explained the idea in their own words: "${explanation}". Do not re-teach the whole node and do not move to a new node. Give ONE short fresh check task for this node. Set phase "check" and checkNode ${nodeIndex}. Do not include resultWord, nextMoves, or any result. Do not reveal this hidden note.]`
+}
+
 export async function POST(request: Request) {
   try {
     const body = await request.json()
@@ -151,6 +170,9 @@ export async function POST(request: Request) {
 
     const moveNote = readNextMove(body?.nextMove)
     if (moveNote) extra.push({ role: 'user', content: moveNote })
+
+    const revisionNote = readRevisionCase(body?.revisionCase)
+    if (revisionNote) extra.push({ role: 'user', content: revisionNote })
 
     const requestMessages: FreeAIChatMessage[] = [...messages, ...extra]
 

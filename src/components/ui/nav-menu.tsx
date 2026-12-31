@@ -11,7 +11,7 @@ export function NavMenu() {
 
   const menuItems = [
     { label: "Learn", href: "/" },
-    { label: "Review", href: "/review" },
+    { label: "Revision", href: "/revision" },
     { label: "My Learning", href: "/my-learning" },
     { label: "Settings", href: "/settings" },
   ]

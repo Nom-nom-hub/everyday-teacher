@@ -11,6 +11,9 @@ import {
   type MasteryNode,
   type TeacherMeta,
 } from "./mastery"
+import { nextReturnDueAt } from "./revision"
+
+export { nextReturnDueAt }
 
 export interface ChatTurn {
   role: "user" | "assistant"
@@ -28,6 +31,18 @@ export interface PracticeTask {
   done: boolean
 }
 
+export interface LearningFlow {
+  kind: "return" | "revision"
+  nodeId: string
+  nodeTitle?: string
+  // explain: waiting for the learner's own-words explanation or change.
+  // case: the explanation is saved and one fresh case is open for this node.
+  stage: "explain" | "case"
+  pastAnswer?: string
+  explanation?: string
+  startedAt: number
+}
+
 export interface LearningSession {
   id: string
   title: string
@@ -41,6 +56,22 @@ export interface LearningSession {
   mastered: boolean
   // True after the welcome-back recap ran once from My Learning Continue.
   resumeDone: boolean
+  // Start of the day after the last answer. Null until there is an answer.
+  returnDueAt?: number | null
+  // An in-progress spaced return or revision on one node.
+  flow?: LearningFlow | null
+}
+
+// Topic title from the first learner message. Cut at a word boundary so a
+// long title never ends mid-word; the card wraps it to two lines.
+export function makeSessionTitle(text: string, maxLength = 80): string {
+  const clean = text.replace(/\s+/g, " ").trim()
+  if (!clean) return "New learning chat"
+  if (clean.length <= maxLength) return clean
+  const cut = clean.slice(0, maxLength + 1)
+  const lastSpace = cut.lastIndexOf(" ")
+  const base = lastSpace > 20 ? cut.slice(0, lastSpace) : clean.slice(0, maxLength)
+  return `${base.replace(/[\s,.;:!?-]+$/, "")}…`
 }
 
 export interface ReviewState {
@@ -117,26 +148,62 @@ function normalizeEvidence(s: any): EvidenceRecord[] {
   return list
 }
 
+function normalizeFlow(input: any): LearningFlow | null {
+  if (!input || typeof input !== "object") return null
+  if (input.kind !== "return" && input.kind !== "revision") return null
+  if (typeof input.nodeId !== "string" || !input.nodeId) return null
+  if (input.stage !== "explain" && input.stage !== "case") return null
+  const flow: LearningFlow = {
+    kind: input.kind,
+    nodeId: input.nodeId,
+    stage: input.stage,
+    startedAt:
+      typeof input.startedAt === "number" && Number.isFinite(input.startedAt)
+        ? input.startedAt
+        : Date.now(),
+  }
+  if (typeof input.nodeTitle === "string" && input.nodeTitle) flow.nodeTitle = input.nodeTitle
+  if (typeof input.pastAnswer === "string" && input.pastAnswer) flow.pastAnswer = input.pastAnswer
+  if (input.stage === "case" && typeof input.explanation === "string" && input.explanation.trim()) {
+    flow.explanation = input.explanation.trim()
+  }
+  return flow
+}
+
 function normalizeSession(s: any): LearningSession | null {
   if (!s || typeof s.id !== "string" || typeof s.title !== "string" || !Array.isArray(s.messages)) {
     return null
   }
+  const messages: ChatTurn[] = s.messages
+    .filter(
+      (m: any) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string"
+    )
+    .map((m: any) =>
+      m.role === "assistant" && m.meta && typeof m.meta === "object"
+        ? { role: m.role, content: m.content, meta: m.meta }
+        : { role: m.role, content: m.content }
+    )
+  let title = s.title
+  const firstUser = messages.find((m) => m.role === "user")
+  // Repair titles that older versions cut mid-word at 70 characters.
+  if (firstUser && title.length === 70 && firstUser.content.startsWith(title)) {
+    title = makeSessionTitle(firstUser.content)
+  }
+  const evidence = normalizeEvidence(s)
+  let returnDueAt: number | null =
+    typeof s.returnDueAt === "number" && Number.isFinite(s.returnDueAt) ? s.returnDueAt : null
+  if (returnDueAt === null && evidence.length > 0) {
+    const lastAnswer = Math.max(...evidence.map((record) => record.date))
+    returnDueAt = nextReturnDueAt(lastAnswer)
+  }
   return {
     id: s.id,
-    title: s.title,
+    title,
     createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
     updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : Date.now(),
-    messages: s.messages
-      .filter(
-        (m: any) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string"
-      )
-      .map((m: any) =>
-        m.role === "assistant" && m.meta && typeof m.meta === "object"
-          ? { role: m.role, content: m.content, meta: m.meta }
-          : { role: m.role, content: m.content }
-      ),
+    messages,
     nodes: normalizeNodes(s),
-    evidence: normalizeEvidence(s),
+    evidence,
     task:
       s.task && typeof s.task.text === "string"
         ? { text: s.task.text, done: Boolean(s.task.done) }
@@ -146,6 +213,8 @@ function normalizeSession(s: any): LearningSession | null {
       : [],
     mastered: Boolean(s.mastered),
     resumeDone: Boolean(s.resumeDone),
+    returnDueAt,
+    flow: normalizeFlow(s.flow),
   }
 }
 
