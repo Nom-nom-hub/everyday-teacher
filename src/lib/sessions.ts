@@ -173,7 +173,7 @@ function normalizeFlow(input: any): LearningFlow | null {
   return flow
 }
 
-function normalizeSession(s: any): LearningSession | null {
+export function normalizeSession(s: any): LearningSession | null {
   if (!s || typeof s.id !== "string" || typeof s.title !== "string" || !Array.isArray(s.messages)) {
     return null
   }
@@ -256,6 +256,14 @@ export function deleteSession(id: string): void {
   const sessions = loadSessions().filter((s) => s.id !== id)
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions))
   pruneReviewState(sessions)
+  window.dispatchEvent(new Event("everyday-teacher:sessions-changed"))
+}
+
+// Write a full set of sessions and review state at once (used after import).
+export function writeLearningState(sessions: LearningSession[], reviewState: ReviewState): void {
+  if (typeof window === "undefined") return
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions))
+  window.localStorage.setItem(REVIEW_KEY, JSON.stringify(reviewState))
   window.dispatchEvent(new Event("everyday-teacher:sessions-changed"))
 }
 

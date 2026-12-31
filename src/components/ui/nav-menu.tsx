@@ -13,6 +13,7 @@ export function NavMenu() {
     { label: "Learn", href: "/" },
     { label: "Review", href: "/review" },
     { label: "My Learning", href: "/my-learning" },
+    { label: "Progress", href: "/progress" },
     { label: "Settings", href: "/settings" },
   ]
 
