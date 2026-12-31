@@ -186,7 +186,7 @@ describe("rewritten-course isolation and writer", () => {
     const after = replaceCourse(before, "c1", changed)
     expect(after.courses[0].title).toBe("Circuit Basics — deeper")
     expect(after.courses[1]).toBe(untouched)
-    expect(after.courses[1]).toEqual(c2)
+    expect(after.courses[1]).toEqual(before.courses[1])
   })
 
   it("writes a course lesson by lesson and passes QA", async () => {
@@ -296,6 +296,18 @@ describe("rewritten-course isolation and writer", () => {
     expect(result.attempts).toBe(1)
     expect(calls).toBe(7)
     expect(repaired).toBe(true)
+  })
+
+  it("saves the department chosen by the course writer", async () => {
+    const course = makeCourse({ id: "c1", modules: ["A"], lessons: [], status: "not_written", qa: undefined })
+    const program = makeProgram([course])
+    const requestLesson = vi.fn(async (ctx: any) => ({
+      ...validLesson(ctx.moduleTitle, ctx.moduleTitle, 0),
+      department: "Mathematics",
+    }))
+    const result = await writeCourseWith({ program, courseId: "c1", requestLesson })
+    expect(result.ok).toBe(true)
+    expect(result.course.department).toBe("Mathematics")
   })
 
   it("uses the teacher voice of the field", () => {

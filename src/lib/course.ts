@@ -672,6 +672,9 @@ export async function writeCourseWith(options: WriteCourseOptions): Promise<Writ
   }
   const original = originalFound.course
   const voice = original.teacherVoice || teacherVoiceFor(options.subject || options.program.goal.subject, original.title)
+  const readDepartment = (raw: any): string =>
+    typeof raw?.department === "string" ? raw.department.replace(/\s+/g, " ").trim().slice(0, 100) : ""
+  let department = original.department || ""
   let program = options.program
   const getLatest = () => options.getProgram?.() ?? program
   const commitCourse = (nextProgram: ProgramPlan): ProgramPlan => {
@@ -700,7 +703,7 @@ export async function writeCourseWith(options: WriteCourseOptions): Promise<Writ
       options.onProgress?.(
         `Writing Course ${originalFound.index + 1}: lesson ${i + 1} of ${original.modules.length} — ${moduleTitle}`
       )
-      const courseNow = { ...original, teacherVoice: voice }
+      const courseNow = { ...original, teacherVoice: voice, ...(department ? { department } : {}) }
       const fixed = buildLessonContext(getLatest(), courseNow, i)
       let raw: any = null
       try {
@@ -718,6 +721,8 @@ export async function writeCourseWith(options: WriteCourseOptions): Promise<Writ
         raw = null
         void err
       }
+      const rawDepartment = readDepartment(raw)
+      if (rawDepartment) department = rawDepartment
       let lesson: ProgramLesson = { ...normalizeProgramLesson(raw, moduleTitle, i), module: moduleTitle }
       const firstProblems = lessonProblems(lesson, moduleTitle, lessons)
       if (firstProblems.length > 0) {
@@ -739,6 +744,8 @@ export async function writeCourseWith(options: WriteCourseOptions): Promise<Writ
           retryRaw = null
           void err
         }
+        const retryDepartment = readDepartment(retryRaw)
+        if (retryDepartment) department = retryDepartment
         const retryLesson: ProgramLesson = { ...normalizeProgramLesson(retryRaw, moduleTitle, i), module: moduleTitle }
         if (lessonProblems(retryLesson, moduleTitle, lessons).length <= firstProblems.length) {
           lesson = retryLesson
@@ -750,11 +757,18 @@ export async function writeCourseWith(options: WriteCourseOptions): Promise<Writ
           status: "writing",
           lessons: [...lessons],
           qa: { ok: false, issues: [], attempts: attempt },
+          ...(department ? { department } : {}),
         })
       )
     }
     const latest = findCourse(getLatest(), original.id)?.course ?? original
-    const candidate: ProgramCourse = { ...latest, lessons, status: "ready", teacherVoice: voice }
+    const candidate: ProgramCourse = {
+      ...latest,
+      lessons,
+      status: "ready",
+      teacherVoice: voice,
+      ...(department ? { department } : {}),
+    }
     const validation = validateCourse(candidate)
     const qa: ProgramQA = {
       ok: validation.ok,
@@ -778,6 +792,7 @@ export async function writeCourseWith(options: WriteCourseOptions): Promise<Writ
           lessons: [],
           qa: undefined,
           teacherVoice: voice,
+          ...(department ? { department } : {}),
         })
       )
     } else {
@@ -788,6 +803,7 @@ export async function writeCourseWith(options: WriteCourseOptions): Promise<Writ
         status: "thin",
         qa: { ...qa, ok: false },
         teacherVoice: voice,
+        ...(department ? { department } : {}),
       }
       program = commitCourse(replaceCourse(getLatest(), original.id, thin))
       return { ok: false, program, course: thin, qa: thin.qa!, attempts: 2 }

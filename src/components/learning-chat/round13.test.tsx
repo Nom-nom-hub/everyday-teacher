@@ -275,12 +275,17 @@ describe("Round 13 curriculum builder", () => {
     await waitFor(() => expect(getSession("s-plan")?.messages.length).toBeGreaterThan(2))
     // The question was answered in chat; the plan stayed exactly as approved.
     const after = getSession("s-plan")?.program
+    const stripDepartment = (courses: { department?: string }[]) =>
+      courses.map(({ department: _department, ...rest }) => rest)
     expect(after?.goal).toEqual(program.goal)
-    expect(after?.courses).toEqual(program.courses)
+    expect(stripDepartment(after?.courses ?? [])).toEqual(stripDepartment(program.courses))
+    expect(after?.courses.every((c) => c.department === "Electrical Engineering")).toBe(true)
     expect(after?.order).toEqual(program.order)
     expect(after?.placement).toEqual(program.placement)
     expect(after?.pace).toBe(program.pace)
-    expect(JSON.stringify(after?.courses)).toBe(JSON.stringify(program.courses))
+    expect(JSON.stringify(stripDepartment(after?.courses ?? []))).toBe(
+      JSON.stringify(stripDepartment(program.courses))
+    )
     expect(before).toContain('"subject":"Electrical engineering"')
   })
 })

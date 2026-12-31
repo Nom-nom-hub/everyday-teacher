@@ -399,10 +399,21 @@ export function loadSessions(): LearningSession[] {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed
+    const normalized = parsed
       .map(normalizeSession)
       .filter((s: LearningSession | null): s is LearningSession => s !== null)
       .sort((a: LearningSession, b: LearningSession) => b.updatedAt - a.updatedAt)
+    // Existing saved programs get their departments filled in on next open,
+    // and saved back, without losing lessons, plan or pace.
+    const missingDepartment = parsed.some((item: any) =>
+      Array.isArray(item?.program?.courses)
+        ? item.program.courses.some((course: any) => !course?.department)
+        : false
+    )
+    if (missingDepartment) {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized))
+    }
+    return normalized
   } catch {
     return []
   }

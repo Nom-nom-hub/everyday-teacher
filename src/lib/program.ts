@@ -69,6 +69,8 @@ export interface ProgramCourse {
   status?: CourseStatus
   qa?: ProgramQA
   teacherVoice?: string
+  // Subject area the course belongs to, decided by the course writer.
+  department?: string
 }
 
 export interface ProgramRejectedCourse {
@@ -189,7 +191,46 @@ export function normalizeCourse(input: any, fallbackIndex: number): ProgramCours
   if (qa) course.qa = qa
   const teacherVoice = clean(input.teacherVoice, 220)
   if (teacherVoice) course.teacherVoice = teacherVoice
+  const department = clean(input.department, 100)
+  if (department) course.department = department
   return course
+}
+
+// The department is the subject area the course belongs to. The course writer
+// fills it when it writes the course; older saved programs get it filled here
+// from the program subject without touching lessons, plan or pace.
+export function inferDepartment(subject: string, courseTitle = ""): string {
+  const source = `${clean(subject, 140)} ${clean(courseTitle, 140)}`.toLowerCase()
+  const known: [RegExp, string][] = [
+    [/\belectrical|electronic|circuit|signal|power system/, "Electrical Engineering"],
+    [/\bmathemat|\bproof|\balgebra\b|\bcalculus\b/, "Mathematics"],
+    [/\bliterature|\bclose reading|\bpoetry|\bnovel/, "Literature"],
+    [/\bphysics|\bmechanic|\bquantum/, "Physics"],
+    [/\bchemistry|\bchemical/, "Chemistry"],
+    [/\bbiolog|\banatomy\b/, "Biology"],
+    [/\bcomputer|\bsoftware|\bprogramming|\bdata structure/, "Computer Science"],
+    [/\bhistory\b/, "History"],
+    [/\beconom|\bfinance\b/, "Economics"],
+  ]
+  for (const [pattern, name] of known) {
+    if (pattern.test(source)) return name
+  }
+  const subjectText = clean(subject, 140)
+  if (!subjectText) return "General Studies"
+  return subjectText
+    .split(/\s+/)
+    .map((word) => (word.length ? word[0].toUpperCase() + word.slice(1) : word))
+    .join(" ")
+}
+
+export function ensureProgramDepartments(program: ProgramPlan): ProgramPlan {
+  let changed = false
+  const courses = program.courses.map((course) => {
+    if (course.department && course.department.trim()) return course
+    changed = true
+    return { ...course, department: inferDepartment(program.goal.subject, course.title) }
+  })
+  return changed ? { ...program, courses } : program
 }
 
 export function normalizeProgramGoal(input: any, fallback = ""): ProgramGoal {
@@ -269,6 +310,12 @@ export function normalizeProgram(input: any): ProgramPlan | null {
     }
   }
   if (courses.length === 0) return null
+  const goal = normalizeProgramGoal(input.goal)
+  for (const course of courses) {
+    if (!course.department || !course.department.trim()) {
+      course.department = inferDepartment(goal.subject, course.title)
+    }
+  }
   const now = Date.now()
   const rawPlacement = input.placement && typeof input.placement === "object" ? input.placement : {}
   const rawResult = rawPlacement.result && typeof rawPlacement.result === "object" ? rawPlacement.result : null
@@ -294,7 +341,7 @@ export function normalizeProgram(input: any): ProgramPlan | null {
       : DEFAULT_PACE
   return {
     id: clean(input.id, 60) || newProgramId(),
-    goal: normalizeProgramGoal(input.goal),
+    goal,
     research: normalizeResearch(input.research),
     courses,
     order: Array.isArray(input.order)

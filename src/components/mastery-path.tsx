@@ -146,17 +146,17 @@ export function MasteryPathPanel({
             Your path appears here when the teacher makes a plan.
           </p>
           <p className="mt-2 text-[13px] leading-[1.55] text-stone">
-            Each node teaches one idea and ends with a short evidence check.
+            Each lesson teaches one idea and ends with a short evidence check.
           </p>
         </div>
       ) : (
         <>
           <p className="tabular mt-4 text-[12px] text-stone">
-            {currentIndex !== null ? `Node ${currentIndex + 1} of ${total}` : `All ${total} nodes`}
+            {currentIndex !== null ? `Lesson ${currentIndex + 1} of ${total}` : `All ${total} lessons`}
             {shaky > 0 ? ` · ${shaky} shaky` : ""}
           </p>
           <h2 className="mt-1.5 text-[18px] leading-snug text-cream">
-            {currentNode ? currentNode.title : "Every node is solid."}
+            {currentNode ? currentNode.title : "Every lesson is solid."}
           </h2>
 
           <div className="mt-4 flex gap-1" aria-hidden="true">

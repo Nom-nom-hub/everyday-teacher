@@ -421,6 +421,7 @@ export function LearningChat() {
     const id = params.get("session")
     const wantsContinue = params.get("continue") === "1"
     const reviseParam = params.get("revise")
+    const courseParam = params.get("course")
     if (id) {
       const session = getSession(id)
       if (session) {
@@ -437,6 +438,40 @@ export function LearningChat() {
         programRef.current = loadedProgram
         sessionIdRef.current = session.id
         setProgram(loadedProgram)
+
+        // Opening a ready course from the My Learning catalog opens its first
+        // lesson directly, without an API call and without moving any plan.
+        if (loadedProgram && courseParam) {
+          const targetCourse = loadedProgram.courses.find((course) => course.id === courseParam)
+          if (targetCourse && targetCourse.status === "ready" && (targetCourse.lessons?.length ?? 0) > 0) {
+            const nextProgram = { ...loadedProgram, activeCourseId: targetCourse.id }
+            programRef.current = nextProgram
+            setProgram(nextProgram)
+            const turn = buildLessonTurn(nextProgram, targetCourse, 0)
+            const nextTurns = [turn]
+            const nextState = deriveState(nextTurns)
+            window.history.replaceState(null, "", `/?session=${session.id}`)
+            stopSpeaking()
+            autoReadRef.current = 0
+            setTurns(nextTurns)
+            setLessonState(nextState)
+            const existingEvidence = session.evidence ?? []
+            setEvidence(existingEvidence)
+            setFlow(null)
+            setReturnDueAt(session.returnDueAt ?? null)
+            setMasteredAt(null)
+            setDefenses([])
+            setMilestone(null)
+            setTeachBack(null)
+            const loadedSources = session.sources ?? []
+            sourcesRef.current = loadedSources
+            setSources(loadedSources)
+            setReady(true)
+            persist(session.id, nextTurns, nextState, existingEvidence, { flow: null, resumeDone: true })
+            maybePrefetchForLesson(targetCourse.id, 0)
+            return
+          }
+        }
         const hasTurnMeta = session.messages.some((m) => m.role === "assistant" && m.meta)
         let loadedTurns = session.messages
         if (!hasTurnMeta && session.nodes.length > 0) {
@@ -3061,7 +3096,7 @@ export function LearningChat() {
                   <span className="eyebrow">Evidence check</span>
                   {check.nodeIndex !== null && lessonState.nodes[check.nodeIndex] && (
                     <span className="tabular text-[12px] text-stone">
-                      Node {check.nodeIndex + 1} of {lessonState.nodes.length}
+                      Lesson {check.nodeIndex + 1} of {lessonState.nodes.length}
                     </span>
                   )}
                 </div>
@@ -3348,12 +3383,12 @@ export function LearningChat() {
                 <p className="eyebrow">Mastery path</p>
                 <p className="tabular mt-1 text-[12px] text-stone">
                   {currentIndex !== null
-                    ? `Node ${currentIndex + 1} of ${lessonState.nodes.length}`
-                    : `All ${lessonState.nodes.length} nodes`}{" "}
+                    ? `Lesson ${currentIndex + 1} of ${lessonState.nodes.length}`
+                    : `All ${lessonState.nodes.length} lessons`}{" "}
                   · {solid} solid{shaky > 0 ? ` · ${shaky} shaky` : ""}
                 </p>
                 <h2 className="mt-1.5 text-[18px] leading-snug text-cream">
-                  {currentNode ? currentNode.title : "Every node is solid."}
+                  {currentNode ? currentNode.title : "Every lesson is solid."}
                 </h2>
               </div>
               <button
