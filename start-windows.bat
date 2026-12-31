@@ -30,8 +30,12 @@ if not exist "node_modules" (
 echo Starting the server in a new window...
 start "Everyday Teacher server" /D "%~dp0" cmd /k npm run dev
 echo Waiting for the app to start...
-timeout /t 5 /nobreak >nul
+powershell -NoProfile -Command "$ok = $false; for ($i = 0; $i -lt 45; $i++) { try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:3000' -TimeoutSec 2; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}; Start-Sleep -Seconds 1 }; if ($ok) { exit 0 } else { exit 1 }"
+if errorlevel 1 (
+  echo The app is still starting. Open http://127.0.0.1:3000 in your browser in a moment.
+) else (
+  echo Everyday Teacher is at http://127.0.0.1:3000
+)
 start "" "http://127.0.0.1:3000"
-echo Everyday Teacher is at http://127.0.0.1:3000
 echo Keep the server window open while you use the app.
-timeout /t 3 /nobreak >nul
+ping -n 4 127.0.0.1 >nul
