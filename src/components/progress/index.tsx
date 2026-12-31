@@ -15,6 +15,7 @@ import {
 } from "@/lib/backup"
 import { buildProgress, type ProgressView, type TopicProgress } from "@/lib/progress"
 import { loadReviewState, loadSessions, writeLearningState } from "@/lib/sessions"
+import { buildWeekSummary, type WeekSummary } from "@/lib/week"
 
 interface PendingImport {
   fileName: string
@@ -48,6 +49,7 @@ function topicHonestLine(topic: TopicProgress): string {
 
 export function ProgressDashboard() {
   const [view, setView] = useState<ProgressView | null>(null)
+  const [week, setWeek] = useState<WeekSummary | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [pending, setPending] = useState<PendingImport | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
@@ -55,7 +57,10 @@ export function ProgressDashboard() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const refresh = () => {
-    setView(buildProgress(loadSessions(), loadReviewState()))
+    const sessions = loadSessions()
+    const reviewState = loadReviewState()
+    setView(buildProgress(sessions, reviewState))
+    setWeek(buildWeekSummary(sessions, reviewState))
   }
 
   useEffect(() => {
@@ -164,6 +169,26 @@ export function ProgressDashboard() {
       }
     >
       <div className="space-y-5">
+        <section aria-label="Last 7 days" className="panel p-5 md:p-6">
+          <h2 className="eyebrow">Last 7 days</h2>
+          {!loaded || !week ? (
+            <p role="status" aria-live="polite" className="mt-2 text-[14px] text-stone">
+              Loading your week…
+            </p>
+          ) : !week.hasActivity ? (
+            <p className="mt-2 text-[15px] leading-snug text-cream-muted">
+              No activity in the last 7 days
+            </p>
+          ) : (
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+              <Stat label="Answers given" value={week.answers} />
+              <Stat label="Nodes mastered" value={week.nodesMastered} />
+              <Stat label="Cards reviewed" value={week.cardsReviewed} />
+              <Stat label="Days you did something" value={week.daysActive} />
+            </div>
+          )}
+        </section>
+
         {importError && (
           <div
             role="alert"
