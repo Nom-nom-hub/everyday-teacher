@@ -381,16 +381,51 @@ export interface OfficeHoursReview {
   next: string[]
 }
 
-// A short weekly review from the real record. The first review covers the
-// whole record; later ones start at the last opened review.
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+]
+
+// The real seven-day window a weekly review covers, named in plain words.
+export function officeHoursWeekWindow(now = Date.now()): { start: number; end: number; label: string } {
+  const end = new Date(now)
+  const start = new Date(now)
+  start.setDate(start.getDate() - 7)
+  const startDay = start.getDate()
+  const endDay = end.getDate()
+  const startMonth = MONTHS[start.getMonth()]
+  const endMonth = MONTHS[end.getMonth()]
+  let range: string
+  if (start.getFullYear() === end.getFullYear() && start.getMonth() === end.getMonth()) {
+    range = `${startDay}-${endDay} ${endMonth}`
+  } else if (start.getFullYear() === end.getFullYear()) {
+    range = `${startDay} ${startMonth}-${endDay} ${endMonth}`
+  } else {
+    range = `${startDay} ${startMonth} ${start.getFullYear()}-${endDay} ${endMonth} ${end.getFullYear()}`
+  }
+  return { start: start.getTime(), end: end.getTime(), label: `This week, ${range}` }
+}
+
+// A short review from the real record. It covers only the named week:
+// seven days up to and including now.
 export function buildOfficeHoursReview(
   sessions: LearningSession[],
   booking: OfficeHoursBooking | null,
   now = Date.now()
 ): OfficeHoursReview {
   const record = buildLearningRecord(sessions, now)
-  const since = booking?.lastReviewedAt ?? 0
-  const periodLabel = since > 0 ? `Since ${formatRecordDate(since)}` : "Since you started"
+  const week = officeHoursWeekWindow(now)
+  const periodLabel = week.label
   const did: string[] = []
   const shaky: string[] = []
   const seenDid = new Set<string>()
@@ -399,7 +434,7 @@ export function buildOfficeHoursReview(
   for (const program of record.programs) {
     for (const course of program.courses) {
       for (const item of course.evidence) {
-        if (item.date < since) continue
+        if (item.date < week.start || item.date > week.end) continue
         if (item.passed) {
           const line = `Passed an evidence check on ${item.lessonTitle}.`
           if (!seenDid.has(line)) {
@@ -418,6 +453,7 @@ export function buildOfficeHoursReview(
   }
 
   for (const item of collectOpenItems(sessions)) {
+    if (item.date < week.start || item.date > week.end) continue
     const line = `${item.nodeTitle} went ${item.lastResult.toLowerCase()}.`
     if (!seenShaky.has(line)) {
       seenShaky.add(line)
@@ -467,8 +503,8 @@ export function buildOfficeHoursReview(
 
   return {
     periodLabel,
-    did: did.length > 0 ? did : ["No new evidence checks since your last review."],
-    shaky: shaky.length > 0 ? shaky : ["Nothing went shaky."],
+    did: did.length > 0 ? did : ["No evidence checks in this week."],
+    shaky: shaky.length > 0 ? shaky : ["Nothing went shaky in this week."],
     next,
   }
 }

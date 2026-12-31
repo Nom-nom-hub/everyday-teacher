@@ -6,6 +6,7 @@ import { loadAIConfig, loadLearnerProfile } from "@/lib/ai/client-config"
 import { MODEL_REFUSED_MESSAGE, isModelRefusal } from "@/lib/ai/models"
 import { RichText } from "@/components/markdown"
 import { TodayCard } from "@/components/today-card"
+import { StruggleCard } from "@/components/struggle-card"
 import { OfficeHoursReviewCard } from "@/components/office-hours-review"
 import {
   acknowledgeOfficeHoursOccurrence,
@@ -300,6 +301,9 @@ export function LearningChat() {
   const [programSessionId, setProgramSessionId] = useState<string | null>(null)
   const [program, setProgram] = useState<ProgramPlan | null>(null)
   const [officeReview, setOfficeReview] = useState<OfficeHoursReview | null>(null)
+  const [autoReteachNode, setAutoReteachNode] = useState<number | null>(null)
+  const [focusQuickCheckTurn, setFocusQuickCheckTurn] = useState<number | null>(null)
+  const autoReteachHandledRef = useRef<string | null>(null)
   const programRef = useRef<ProgramPlan | null>(null)
   const sessionIdRef = useRef<string | null>(null)
   const [courseLines, setCourseLines] = useState<Record<string, string>>({})
@@ -431,6 +435,8 @@ export function LearningChat() {
     const reviseParam = params.get("revise")
     const courseParam = params.get("course")
     const lessonParam = params.get("lesson")
+    const reteachParam = params.get("reteach")
+    const quickcheckParam = params.get("quickcheck")
 
     // Office hours from Learn's Today card: show the short review built from
     // the real record, then mark this weekly occurrence handled once.
@@ -482,8 +488,11 @@ export function LearningChat() {
             window.history.replaceState(null, "", `/?session=${session.id}`)
             stopSpeaking()
             autoReadRef.current = 0
+            setSessionId(session.id)
             setTurns(nextTurns)
             setLessonState(nextState)
+            if (reteachParam !== null) setAutoReteachNode(lessonIndex)
+            if (quickcheckParam !== null) setFocusQuickCheckTurn(0)
             const existingEvidence = session.evidence ?? []
             setEvidence(existingEvidence)
             setFlow(null)
@@ -632,7 +641,38 @@ export function LearningChat() {
           resumedForSessionRef.current !== session.id
 
         const wantsMilestone = params.get("milestone") === "1"
-        if (wantsContinue || reviseParam !== null || wantsMilestone) {
+        if (reteachParam !== null) {
+          const reteachIndex = Number(reteachParam)
+          if (Number.isInteger(reteachIndex) && withStored.nodes[reteachIndex]) {
+            setAutoReteachNode(reteachIndex)
+          }
+        }
+        if (quickcheckParam !== null) {
+          const quickIndex = Number(quickcheckParam)
+          const wantedIndex = Number.isInteger(quickIndex) ? quickIndex : null
+          let targetTurn = -1
+          for (let i = loadedTurns.length - 1; i >= 0; i--) {
+            const turn = loadedTurns[i]
+            if (turn.role !== "assistant" || !turn.meta?.quickCheck) continue
+            if (
+              wantedIndex !== null &&
+              (turn.meta.checkNode === wantedIndex ||
+                turn.meta.programLesson?.lessonIndex === wantedIndex)
+            ) {
+              targetTurn = i
+              break
+            }
+            if (targetTurn < 0) targetTurn = i
+          }
+          if (targetTurn >= 0) setFocusQuickCheckTurn(targetTurn)
+        }
+        if (
+          wantsContinue ||
+          reviseParam !== null ||
+          wantsMilestone ||
+          reteachParam !== null ||
+          quickcheckParam !== null
+        ) {
           window.history.replaceState(null, "", cleanUrl)
         }
 
@@ -1831,8 +1871,8 @@ export function LearningChat() {
     persist(sessionId, nextTurns, lessonState, evidence)
   }
 
-  const pressStuck = async (nodeIndex: number) => {
-    if (isLoading || flow || milestone || teachBack || lessonState.phase === "result") return
+  const pressStuck = async (nodeIndex: number, force = false) => {
+    if (isLoading || flow || milestone || teachBack || (!force && lessonState.phase === "result")) return
     const node = lessonState.nodes[nodeIndex]
     if (!node) return
     cancelPrefetch()
@@ -1884,6 +1924,20 @@ export function LearningChat() {
       setIsLoading(false)
     }
   }
+
+  // A support card can send the learner straight into the existing re-teach
+  // flow for one node, without a new lesson or a new page.
+  useEffect(() => {
+    if (!ready || autoReteachNode === null || isLoading) return
+    const marker = `${sessionIdRef.current}:${autoReteachNode}`
+    if (autoReteachHandledRef.current === marker) return
+    if (!lessonState.nodes[autoReteachNode]) return
+    autoReteachHandledRef.current = marker
+    const target = autoReteachNode
+    setAutoReteachNode(null)
+    void pressStuck(target, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, autoReteachNode, isLoading, lessonState])
 
   const send = async (
     rawText: string,
@@ -2605,8 +2659,47 @@ export function LearningChat() {
     return <OfficeHoursReviewCard review={officeReview} />
   }
 
+  if (focusQuickCheckTurn !== null) {
+    const quickTurn = turns[focusQuickCheckTurn]
+    const quickCheck = quickTurn?.meta?.quickCheck
+    if (quickCheck) {
+      const nodeIndex =
+        typeof quickTurn.meta?.checkNode === "number"
+          ? quickTurn.meta.checkNode
+          : quickTurn.meta?.programLesson?.lessonIndex ?? null
+      const title = nodeIndex !== null ? lessonState.nodes[nodeIndex]?.title : ""
+      return (
+        <div className="mx-auto w-full max-w-[820px] pb-6" data-testid="focus-quick-check">
+          <section className="panel px-5 py-5 sm:px-7 sm:py-6">
+            <p className="eyebrow">Small check</p>
+            <h2 className="mt-1.5 text-[24px] leading-tight text-cream sm:text-[28px]">
+              {title || "One thing that slipped"}
+            </h2>
+            <p className="mt-1 text-[13px] leading-[1.5] text-stone">
+              One question on the one thing that slipped. No score.
+            </p>
+            <div className="mt-4">
+              <QuickCheckCard
+                quickCheck={quickCheck}
+                choice={quickTurn.meta?.quickCheckChoice}
+                disabled={isLoading}
+                onChoose={(choice) => answerQuickCheck(focusQuickCheckTurn, choice)}
+              />
+            </div>
+            <div className="mt-5">
+              <a href="/" className="btn-secondary min-h-[44px] px-5 text-[14px]">
+                Back to Learn
+              </a>
+            </div>
+          </section>
+        </div>
+      )
+    }
+  }
+
   return (
     <>
+      {ready && !hasConversation && <StruggleCard />}
       {ready && !hasConversation && <TodayCard />}
       {ready && !hasKey && (
         <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[14px] border border-line bg-night-2 px-4 py-2.5 text-[13px] leading-[1.5] text-cream-muted">

@@ -83,6 +83,8 @@ export function MyLearningDashboard() {
 
   useEffect(() => {
     refresh()
+    const wanted = new URLSearchParams(window.location.search).get("tab")
+    if (wanted === "courses" || wanted === "record" || wanted === "advisor") setTab(wanted)
     setLoaded(true)
     window.addEventListener("everyday-teacher:sessions-changed", refresh)
     return () => window.removeEventListener("everyday-teacher:sessions-changed", refresh)

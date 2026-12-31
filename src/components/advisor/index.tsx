@@ -563,7 +563,7 @@ export function AdvisorPanel({
         </form>
         {memory.situation.length > 0 && (
           <p className="mt-2 text-[12px] leading-[1.5] text-stone">
-            Remembered about your situation: {memory.situation[0]}
+            Remembered about your situation: {memory.situation.join("; ")}
           </p>
         )}
       </section>

@@ -54,9 +54,13 @@ export function normalizeAdvisorMemory(input: any): AdvisorMemory {
         .slice(0, 8)
     : []
   const facts: string[] = Array.isArray(input.situation)
-    ? input.situation.map((item: any) => clean(item, 180)).filter(Boolean)
+    ? input.situation.flatMap((item: any) => extractSituationFacts(clean(item, 400)))
     : []
-  const situation: string[] = Array.from(new Set<string>(facts)).slice(0, 6)
+  const byLowerCase = new Map<string, string>()
+  for (const fact of facts) {
+    if (!byLowerCase.has(fact.toLowerCase())) byLowerCase.set(fact.toLowerCase(), fact)
+  }
+  const situation: string[] = Array.from(byLowerCase.values()).slice(0, 6)
   return {
     goals,
     decisions,
@@ -117,21 +121,48 @@ export function syncAdvisorGoals(
 const SITUATION_PATTERN =
   /\b(deadline|exam|test|job|work|shift|busy|schedule|weekend|evening|morning|hours?\s+(?:a|per|each)\s+week|per\s+week|minutes?\s+(?:a|per)\s+day|time\s+per\s+week|free\s+time|full[- ]time|part[- ]time)\b/i
 
-// Pull one short plain note about the learner's situation from a question.
-// Returns null when the question does not tell us anything situational.
+const QUESTION_START =
+  /^(what|how|am|is|are|was|were|should|can|could|do|does|did|why|when|where|which|will|would|who|whom|whose)\b/i
+
+// Pull the facts the learner stated about their situation, in their own words.
+// A bare question states no fact, so it returns an empty list.
+export function extractSituationFacts(text: string): string[] {
+  const value = clean(text, 400)
+  if (!value) return []
+  const facts: string[] = []
+  const sentences = value
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean)
+  for (const sentence of sentences) {
+    if (sentence.endsWith("?")) continue
+    const noEnd = sentence.replace(/[.!?]+$/, "").trim()
+    if (!noEnd || QUESTION_START.test(noEnd)) continue
+    const clauses = noEnd
+      .split(/\s*,?\s+(?:and|but)\s+|;\s*|,\s+/i)
+      .map((clause) => clause.replace(/[.!?]+$/, "").trim())
+      .filter(Boolean)
+    for (const clause of clauses) {
+      if (!clause || QUESTION_START.test(clause)) continue
+      if (!SITUATION_PATTERN.test(clause)) continue
+      const fact = clause.charAt(0).toUpperCase() + clause.slice(1)
+      if (!facts.some((item) => item.toLowerCase() === fact.toLowerCase())) facts.push(fact)
+    }
+  }
+  return facts
+}
+
 export function extractSituationFact(text: string): string | null {
-  const value = clean(text, 180)
-  if (!value) return null
-  if (!SITUATION_PATTERN.test(value)) return null
-  return value
+  return extractSituationFacts(text)[0] ?? null
 }
 
 export function rememberSituation(memory: AdvisorMemory, text: string): AdvisorMemory {
-  const fact = extractSituationFact(text)
-  if (!fact) return memory
-  const exists = memory.situation.some((item) => item.toLowerCase() === fact.toLowerCase())
-  if (exists) return memory
-  return { ...memory, situation: [fact, ...memory.situation].slice(0, 6) }
+  const facts = extractSituationFacts(text)
+  if (facts.length === 0) return memory
+  const existing = new Set(memory.situation.map((item) => item.toLowerCase()))
+  const fresh = facts.filter((fact) => !existing.has(fact.toLowerCase()))
+  if (fresh.length === 0) return memory
+  return { ...memory, situation: [...fresh, ...memory.situation].slice(0, 6) }
 }
 
 export function rememberDecision(memory: AdvisorMemory, text: string, now = Date.now()): AdvisorMemory {

@@ -255,21 +255,32 @@ describe("advisor goals and office hours review", () => {
     })
   })
 
-  it("builds an office hours review from the real record only", () => {
-    const day = new Date(2026, 11, 31, 10).getTime()
+  it("names the real week the review covers and only includes work from that week", () => {
+    const now = new Date(2026, 11, 29, 10).getTime()
+    const inWeek = new Date(2026, 11, 27, 10).getTime()
+    const beforeWeek = new Date(2026, 11, 20, 10).getTime()
     const session = makeSession(
       "s-ee",
       [
         course("c1", "Foundations", "beginner", ["Voltage", "Current"], "ready"),
         course("c2", "Electronics", "intermediate", ["Diodes"], "ready", ["c1"]),
       ],
-      { evidence: [ev("Voltage", "Solid", day), ev("Current", "Not yet", day)] },
+      {
+        evidence: [
+          ev("Voltage", "Solid", inWeek),
+          ev("Current", "Not yet", inWeek),
+          ev("Diodes", "Solid", beforeWeek, "n-old"),
+          ev("Foundations", "Not yet", beforeWeek, "n-older"),
+        ],
+      },
       "c1"
     )
-    const review = buildOfficeHoursReview([session], null, day)
-    expect(review.periodLabel).toBe("Since you started")
+    const review = buildOfficeHoursReview([session], null, now)
+    expect(review.periodLabel).toBe("This week, 22-29 December")
     expect(review.did).toContain("Passed an evidence check on Voltage.")
+    expect(review.did.join(" ")).not.toContain("Diodes")
     expect(review.shaky).toContain("Current went not yet.")
+    expect(review.shaky.join(" ")).not.toContain("Foundations")
     expect(review.next.length).toBeGreaterThanOrEqual(2)
     expect(review.next.length).toBeLessThanOrEqual(3)
     expect(review.next.join(" ")).toContain("Foundations")

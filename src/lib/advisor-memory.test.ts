@@ -38,7 +38,10 @@ describe("advisor memory", () => {
       sessionId: "s1",
       wording: "Build a robot power supply",
     })
-    expect(loaded.situation).toEqual(["I have a deadline on Friday and 3 hours a week after my job."])
+    expect(loaded.situation).toEqual([
+      "I have a deadline on Friday",
+      "3 hours a week after my job",
+    ])
     expect(loaded.decisions[0].text).toContain("Booked office hours")
     expect(window.localStorage.getItem(ADVISOR_MEMORY_KEY)).toContain("deadline on Friday")
   })
@@ -67,6 +70,29 @@ describe("advisor memory", () => {
   it("does not store a question that says nothing about the learner's situation", () => {
     const memory = rememberSituation(emptyAdvisorMemory(), "What is a FET?")
     expect(memory.situation).toEqual([])
+  })
+
+  it("skips a bare question and saves only the facts the learner stated, in their own words", () => {
+    const bare = rememberSituation(emptyAdvisorMemory(), "Am I ready for the exam on circuits?")
+    expect(bare.situation).toEqual([])
+
+    const stated = rememberSituation(
+      emptyAdvisorMemory(),
+      "I have an exam on circuits in two weeks and about 3 hours a week to study. What should I do this week?"
+    )
+    expect(stated.situation.join(" | ")).toMatch(/exam on circuits in two weeks/i)
+    expect(stated.situation.join(" | ")).toMatch(/3 hours a week/i)
+    expect(stated.situation.some((item) => item.includes("?"))).toBe(false)
+    expect(stated.situation.join(" ")).not.toContain("What should I do")
+    expect(stated.situation.join(" ")).not.toContain("Am I ready")
+  })
+
+  it("drops an old saved bare question when memory is loaded", () => {
+    window.localStorage.setItem(
+      ADVISOR_MEMORY_KEY,
+      JSON.stringify({ situation: ["Am I ready for the exam on circuits?"], updatedAt: 1 })
+    )
+    expect(loadAdvisorMemory().situation).toEqual([])
   })
 
   it("grounds the advisor context in real totals, not memory", () => {
