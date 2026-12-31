@@ -87,8 +87,11 @@ export function MyLearningDashboard() {
             const returnDue = isReturnDue(session)
             // Continue asks for the welcome-back recap once, or starts a due
             // spaced return. A plain open or reload never calls the teacher.
-            const continueHref =
-              returnDue || (!isMastered && !session.resumeDone)
+            const program = session.program
+            const planOnly = Boolean(program && session.messages.length === 0)
+            const continueHref = planOnly
+              ? `/?session=${session.id}&program=1`
+              : returnDue || (!isMastered && !session.resumeDone)
                 ? `/?session=${session.id}&continue=1`
                 : `/?session=${session.id}`
 
@@ -119,7 +122,34 @@ export function MyLearningDashboard() {
                           Return due
                         </span>
                       )}
+                      {program && (
+                        <span className="rounded-full border border-line px-2.5 py-1 text-[11px] font-medium text-cream">
+                          Program
+                        </span>
+                      )}
                     </div>
+
+                    {program && (
+                      <div className="mt-2 text-[13px] text-stone" data-testid="program-summary">
+                        <p>
+                          <span className="tabular">{program.courses.length}</span>{" "}
+                          {program.courses.length === 1 ? "course" : "courses"}
+                          {" · "}target {program.goal.targetLevel}
+                          {" · "}
+                          <span className="tabular">{program.pace}</span>{" "}
+                          {program.pace === 1 ? "lesson" : "lessons"} a week
+                        </p>
+                        <p className="mt-0.5 text-[12px]">
+                          {program.placement.result
+                            ? `Placement: ${program.placement.result.score}/${program.placement.result.total}`
+                            : program.placement.questions.length > 0
+                              ? `Placement check: ${program.placement.questions.length} questions ready`
+                              : "Placement check not written yet"}
+                          {" · "}
+                          {program.research.length} subject areas
+                        </p>
+                      </div>
+                    )}
 
                     {totalNodes > 0 && (
                       <>
@@ -211,8 +241,13 @@ export function MyLearningDashboard() {
                           Delete
                         </button>
                         <Link href={continueHref} className="btn-primary px-5 text-[14px]">
-                          {returnDue || !isMastered ? "Continue" : "Review chat"}
+                          {planOnly ? "Review plan" : returnDue || !isMastered ? "Continue" : "Review chat"}
                         </Link>
+                        {program && !planOnly && (
+                          <Link href={`/?session=${session.id}&program=1`} className="btn-secondary px-4 text-[13px]">
+                            Open plan
+                          </Link>
+                        )}
                       </>
                     )}
                     </div>

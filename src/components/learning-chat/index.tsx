@@ -102,6 +102,7 @@ import {
   sourceFileKind,
   type SourceDoc,
 } from "@/lib/sources"
+import { ProgramBuilder } from "@/components/program-builder"
 import {
   getSession,
   makeSessionTitle,
@@ -277,6 +278,9 @@ export function LearningChat() {
   const [pathPicked, setPathPicked] = useState<string[]>([])
   const [pathPlan, setPathPlan] = useState<PathPlan | null>(null)
   const [pathBusy, setPathBusy] = useState(false)
+  const [showProgramBuilder, setShowProgramBuilder] = useState(false)
+  const [programInitialGoal, setProgramInitialGoal] = useState("")
+  const [programSessionId, setProgramSessionId] = useState<string | null>(null)
   const [pathError, setPathError] = useState<string | null>(null)
   const [pathName, setPathName] = useState("")
   const [pathText, setPathText] = useState("")
@@ -405,6 +409,15 @@ export function LearningChat() {
     if (id) {
       const session = getSession(id)
       if (session) {
+        // A saved program opens in the program builder when asked from My Learning
+        // or before the first lesson has started.
+        if (session.program && (params.get("program") === "1" || session.messages.length === 0)) {
+          setProgramInitialGoal(session.program.goal.subject || session.title)
+          setProgramSessionId(session.id)
+          setShowProgramBuilder(true)
+          setReady(true)
+          return
+        }
         const hasTurnMeta = session.messages.some((m) => m.role === "assistant" && m.meta)
         let loadedTurns = session.messages
         if (!hasTurnMeta && session.nodes.length > 0) {
@@ -659,6 +672,8 @@ export function LearningChat() {
           evidence: savedEvidence,
         }),
         ...(existing?.customTitle ? { customTitle: true } : {}),
+        // A saved program stays exactly as the learner last approved it.
+        ...(existing?.program ? { program: existing.program } : {}),
       }
       saveSession(session)
       return idToUse
@@ -2331,6 +2346,48 @@ export function LearningChat() {
           </p>
         </div>
       )}
+      {showProgramBuilder ? (
+        <ProgramBuilder
+          initialGoal={programInitialGoal}
+          sessionId={programSessionId}
+          onClose={() => {
+            setShowProgramBuilder(false)
+            setProgramSessionId(null)
+            if (window.location.search.includes("program=1")) {
+              window.history.replaceState(null, "", "/")
+            }
+          }}
+          onStarted={(id) => {
+            const session = getSession(id)
+            if (!session) return
+            const derived = carriedDoneFlag(deriveState(session.messages), {
+              ...emptyLessonState(),
+              nodes: session.nodes,
+              task: session.task,
+              cards: session.cards,
+              mastered: session.mastered,
+            })
+            window.history.replaceState(null, "", `/?session=${id}`)
+            stopSpeaking()
+            setSessionId(id)
+            setTurns(session.messages)
+            setLessonState(derived)
+            setEvidence(session.evidence)
+            setFlow(null)
+            setReturnDueAt(null)
+            setMasteredAt(null)
+            setDefenses([])
+            setMilestone(null)
+            setTeachBack(null)
+            const loadedSources = session.sources ?? []
+            sourcesRef.current = loadedSources
+            setSources(loadedSources)
+            setShowProgramBuilder(false)
+            setProgramSessionId(null)
+            setReady(true)
+          }}
+        />
+      ) : (
       <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px]">
         {/* Main chat panel */}
         <section className="panel flex min-h-0 min-w-0 flex-col overflow-hidden">
@@ -2407,14 +2464,28 @@ export function LearningChat() {
                     </button>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  onClick={openPathDialog}
-                  disabled={isLoading}
-                  className="btn-secondary mt-4 w-full justify-center text-[14px]"
-                >
-                  Build a path from my material
-                </button>
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                  <button
+                    type="button"
+                    onClick={openPathDialog}
+                    disabled={isLoading}
+                    className="btn-secondary flex-1 justify-center text-[14px]"
+                  >
+                    Build a path from my material
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProgramInitialGoal(input.trim())
+                      setProgramSessionId(null)
+                      setShowProgramBuilder(true)
+                    }}
+                    disabled={isLoading}
+                    className="btn-secondary flex-1 justify-center text-[14px]"
+                  >
+                    Build a full program
+                  </button>
+                </div>
               </div>
             )}
 
@@ -3017,6 +3088,7 @@ export function LearningChat() {
           />
         </aside>
       </div>
+      )}
 
       {/* Phone map sheet */}
       {mapOpen && (

@@ -7,6 +7,7 @@ import {
 import { TEACHER_SYSTEM_PROMPT } from '@/lib/ai/teacher-prompt'
 import { MODEL_REFUSED_MESSAGE, isModelRefusal } from '@/lib/ai/models'
 import { isConfidence, isNextMoveId } from '@/lib/mastery'
+import { runProgramStage } from '@/lib/program-stage'
 
 function readAiConfig(input: any) {
   return {
@@ -433,6 +434,10 @@ function readPathBuild(input: any): string | null {
 export async function POST(request: Request) {
   try {
     const body = await request.json()
+    if (typeof body?.programStage === 'string') {
+      const result = await runProgramStage(body, readAiConfig(body?.aiConfig))
+      return NextResponse.json(result)
+    }
     const rawMessages = Array.isArray(body?.messages) ? body.messages : []
     const messages: FreeAIChatMessage[] = rawMessages
       .filter(

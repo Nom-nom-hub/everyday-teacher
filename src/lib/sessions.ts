@@ -16,6 +16,7 @@ import { nextReturnDueAt } from "./revision"
 import { normalizeSources, type SourceDoc } from "./sources"
 import { normalizeTopicMemory, type TopicMemory } from "./memory"
 import type { ChatImage } from "./images"
+import { normalizeProgram, type ProgramPlan } from "./program"
 
 export { nextReturnDueAt }
 
@@ -119,6 +120,8 @@ export interface LearningSession {
   customTitle?: boolean
   // Short running memory of this topic, used in every later reply.
   memory?: TopicMemory
+  // A full staged program of study, saved with stages, sources and placement.
+  program?: ProgramPlan
 }
 
 // Topic title from the first learner message. Cut at a word boundary so a
@@ -144,7 +147,7 @@ export function cardKey(card: Flashcard): string {
   return `${card.q.trim().toLowerCase()}||${card.a.trim().toLowerCase()}`
 }
 
-function normalizeNodes(s: any): MasteryNode[] {
+function normalizeNodes(s: any, limit = 8): MasteryNode[] {
   if (Array.isArray(s.nodes)) {
     const nodes: MasteryNode[] = []
     s.nodes.forEach((n: any, index: number) => {
@@ -159,7 +162,7 @@ function normalizeNodes(s: any): MasteryNode[] {
       if (isResultWord(n.lastResult)) node.lastResult = n.lastResult
       nodes.push(node)
     })
-    if (nodes.length > 0) return nodes.slice(0, 8)
+    if (nodes.length > 0) return nodes.slice(0, limit)
   }
 
   // Migrate older sessions that stored only a plan and completed indexes.
@@ -351,6 +354,7 @@ export function normalizeSession(s: any): LearningSession | null {
     title = makeSessionTitle(firstUser.content)
   }
   const evidence = normalizeEvidence(s)
+  const program = normalizeProgram(s.program)
   let returnDueAt: number | null =
     typeof s.returnDueAt === "number" && Number.isFinite(s.returnDueAt) ? s.returnDueAt : null
   if (returnDueAt === null && evidence.length > 0) {
@@ -363,7 +367,7 @@ export function normalizeSession(s: any): LearningSession | null {
     createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
     updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : Date.now(),
     messages,
-    nodes: normalizeNodes(s),
+    nodes: normalizeNodes(s, program ? 12 : 8),
     evidence,
     task:
       s.task && typeof s.task.text === "string"
@@ -384,6 +388,7 @@ export function normalizeSession(s: any): LearningSession | null {
     teachBack: normalizeTeachBack(s.teachBack),
     ...(s.customTitle === true ? { customTitle: true } : {}),
     ...(normalizeTopicMemory(s.memory) ? { memory: normalizeTopicMemory(s.memory)! } : {}),
+    ...(program ? { program } : {}),
   }
 }
 
