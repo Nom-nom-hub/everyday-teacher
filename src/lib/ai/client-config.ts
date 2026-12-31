@@ -17,6 +17,8 @@ export interface LearnerProfile {
   level: LearnerLevel
   style: LearnerStyle
   goal: string
+  // Browser read-aloud of teacher replies. Off until the learner turns it on.
+  readAloud: boolean
 }
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
@@ -29,6 +31,7 @@ export const DEFAULT_LEARNER_PROFILE: LearnerProfile = {
   level: "beginner",
   style: "balanced",
   goal: "",
+  readAloud: false,
 }
 
 const STORAGE_KEY = "everyday-teacher:ai-config"
@@ -82,6 +85,7 @@ export function loadLearnerProfile(): LearnerProfile {
         ? parsed.style
         : DEFAULT_LEARNER_PROFILE.style,
       goal: typeof parsed.goal === "string" ? parsed.goal : "",
+      readAloud: parsed.readAloud === true,
     }
   } catch {
     return { ...DEFAULT_LEARNER_PROFILE }

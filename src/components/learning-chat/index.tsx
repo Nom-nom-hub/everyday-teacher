@@ -9,6 +9,16 @@ import { MasteryPathList, MasteryPathPanel, NODE_BAR_COLORS } from "@/components
 import { ResultCard } from "@/components/result-card"
 import { splitTeacherReply } from "@/lib/learning-meta"
 import {
+  buildPathFirstTurn,
+  canStartPath,
+  dropPathNode,
+  extractPathPlanFromRaw,
+  movePathNode,
+  planTitle,
+  renamePathNode,
+} from "@/lib/path-builder"
+import { browserHasVoice, toSpeechText } from "@/lib/speech"
+import {
   addTeachBackQuestion,
   answerTeachBackQuestion,
   applyMilestoneOutcome,
@@ -46,6 +56,7 @@ import {
   type LessonState,
   type MasteryNode,
   type NextMoveId,
+  type PathPlan,
 } from "@/lib/mastery"
 import {
   buildReturnPrompt,
@@ -184,15 +195,116 @@ export function LearningChat() {
   const [mapOpen, setMapOpen] = useState(false)
   const [cardIndex, setCardIndex] = useState(0)
   const [cardFlipped, setCardFlipped] = useState(false)
+  const [readAloud, setReadAloud] = useState(false)
+  const [voiceOk, setVoiceOk] = useState(false)
+  const [speakingIndex, setSpeakingIndex] = useState<number | null>(null)
+  const [showPathDialog, setShowPathDialog] = useState(false)
+  const [pathStage, setPathStage] = useState<"pick" | "outline">("pick")
+  const [pathSources, setPathSources] = useState<SourceDoc[]>([])
+  const [pathPicked, setPathPicked] = useState<string[]>([])
+  const [pathPlan, setPathPlan] = useState<PathPlan | null>(null)
+  const [pathBusy, setPathBusy] = useState(false)
+  const [pathError, setPathError] = useState<string | null>(null)
+  const [pathName, setPathName] = useState("")
+  const [pathText, setPathText] = useState("")
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const sourceFileRef = useRef<HTMLInputElement>(null)
+  const pathFileRef = useRef<HTMLInputElement>(null)
   const sourcesRef = useRef<SourceDoc[]>([])
+  const autoReadRef = useRef(-1)
+  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null)
   // The session id that already started a welcome-back recap in this mount.
   const resumedForSessionRef = useRef<string | null>(null)
 
+  const stopSpeaking = useCallback(() => {
+    try {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel()
+      }
+    } catch {
+      // The browser has no speech. Nothing to stop.
+    }
+    utteranceRef.current = null
+    setSpeakingIndex(null)
+  }, [])
+
+  const speakText = useCallback((index: number, raw: string) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return
+    const text = toSpeechText(raw)
+    if (!text) return
+    const Utterance = (window as unknown as { SpeechSynthesisUtterance?: typeof SpeechSynthesisUtterance })
+      .SpeechSynthesisUtterance
+    if (typeof Utterance !== "function") return
+    const synth = window.speechSynthesis
+    try {
+      synth.cancel()
+      const utterance = new Utterance(text)
+      utterance.lang = "en-US"
+      utterance.onend = () => {
+        if (utteranceRef.current === utterance) {
+          utteranceRef.current = null
+          setSpeakingIndex(null)
+        }
+      }
+      utterance.onerror = utterance.onend
+      utteranceRef.current = utterance
+      setSpeakingIndex(index)
+      synth.speak(utterance)
+    } catch {
+      utteranceRef.current = null
+      setSpeakingIndex(null)
+    }
+  }, [])
+
+  const toggleSpeak = useCallback(
+    (index: number, raw: string) => {
+      if (speakingIndex === index) {
+        stopSpeaking()
+        return
+      }
+      speakText(index, raw)
+    },
+    [speakingIndex, speakText, stopSpeaking]
+  )
+
   useEffect(() => {
     setHasKey(Boolean(loadAIConfig().apiKey))
+    setReadAloud(loadLearnerProfile().readAloud === true)
+    const updateVoice = () => setVoiceOk(browserHasVoice())
+    updateVoice()
+    window.addEventListener("voiceschanged", updateVoice)
+    const synth = (window as unknown as { speechSynthesis?: SpeechSynthesis }).speechSynthesis
+    synth?.addEventListener?.("voiceschanged", updateVoice)
+    return () => {
+      window.removeEventListener("voiceschanged", updateVoice)
+      synth?.removeEventListener?.("voiceschanged", updateVoice)
+    }
+  }, [])
+
+  // Read each finished teacher reply when the learner turned read-aloud on.
+  useEffect(() => {
+    if (!ready || isLoading || !readAloud || !voiceOk) return
+    const last = turns.length - 1
+    if (last < 0) return
+    const turn = turns[last]
+    if (turn.role !== "assistant") return
+    if (autoReadRef.current >= last) return
+    autoReadRef.current = last
+    speakText(last, turn.content)
+  }, [turns, isLoading, ready, readAloud, voiceOk, speakText])
+
+  // Moving to another page or topic stops the voice.
+  useEffect(() => {
+    return () => {
+      try {
+        if (typeof window !== "undefined" && "speechSynthesis" in window) {
+          window.speechSynthesis.cancel()
+        }
+      } catch {
+        // Nothing to stop.
+      }
+    }
   }, [])
 
   useEffect(() => {
@@ -250,6 +362,8 @@ export function LearningChat() {
           overrides: { resumeDone?: boolean } = {}
         ) => {
           window.history.replaceState(null, "", cleanUrl)
+          stopSpeaking()
+          autoReadRef.current = nextTurns.length - 1
           setSessionId(session.id)
           setTurns(nextTurns)
           setLessonState(nextState)
@@ -337,6 +451,8 @@ export function LearningChat() {
         }
 
         setSessionId(session.id)
+        stopSpeaking()
+        autoReadRef.current = loadedTurns.length - 1
         setTurns(loadedTurns)
         setLessonState(withStored)
         setEvidence(session.evidence)
@@ -384,16 +500,18 @@ export function LearningChat() {
   }, [input])
 
   useEffect(() => {
-    if (!mapOpen && !showSourceDialog) return
+    if (!mapOpen && !showSourceDialog && !showPathDialog) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMapOpen(false)
         setShowSourceDialog(false)
+        if (showPathDialog) closePathDialog()
       }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [mapOpen, showSourceDialog])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapOpen, showSourceDialog, showPathDialog])
 
   const persist = useCallback(
     (
@@ -416,7 +534,11 @@ export function LearningChat() {
       const firstUser = messages.find((m) => m.role === "user")
       const idToUse = id || newSessionId()
       const now = Date.now()
-      const title = firstUser ? makeSessionTitle(firstUser.content) : "New learning chat"
+      const title = existing?.customTitle
+        ? existing.title
+        : firstUser
+          ? makeSessionTitle(firstUser.content)
+          : "New learning chat"
       const session: LearningSession = {
         id: idToUse,
         title,
@@ -440,6 +562,7 @@ export function LearningChat() {
         defenses: overrides.defenses !== undefined ? overrides.defenses : existing?.defenses ?? [],
         milestone: overrides.milestone !== undefined ? overrides.milestone : existing?.milestone ?? null,
         teachBack: overrides.teachBack !== undefined ? overrides.teachBack : existing?.teachBack ?? null,
+        ...(existing?.customTitle ? { customTitle: true } : {}),
       }
       saveSession(session)
       return idToUse
@@ -451,6 +574,8 @@ export function LearningChat() {
     resumedForSessionRef.current = null
     milestoneAutoStartedRef.current = false
     setStartMilestoneRequested(false)
+    stopSpeaking()
+    autoReadRef.current = -1
     setSessionId(null)
     setTurns([])
     setLessonState(emptyLessonState())
@@ -469,6 +594,15 @@ export function LearningChat() {
     setSourceName("")
     setSourceText("")
     setSourceError(null)
+    setShowPathDialog(false)
+    setPathStage("pick")
+    setPathSources([])
+    setPathPicked([])
+    setPathPlan(null)
+    setPathBusy(false)
+    setPathError(null)
+    setPathName("")
+    setPathText("")
     setShowCards(false)
     setMapOpen(false)
     if (typeof window !== "undefined") {
@@ -1258,6 +1392,196 @@ export function LearningChat() {
     URL.revokeObjectURL(url)
   }
 
+  const openPathDialog = () => {
+    const current = sourcesRef.current
+    setPathSources(current)
+    setPathPicked(current.map((source) => source.id))
+    setPathStage("pick")
+    setPathPlan(null)
+    setPathError(null)
+    setPathName("")
+    setPathText("")
+    setShowPathDialog(true)
+  }
+
+  const closePathDialog = () => {
+    setShowPathDialog(false)
+    setPathStage("pick")
+    setPathPlan(null)
+    setPathError(null)
+    setPathName("")
+    setPathText("")
+    setPathBusy(false)
+  }
+
+  const addPathPastedSource = () => {
+    const doc = makeSourceDoc({ name: pathName, text: pathText })
+    if (!doc) {
+      setPathError("Paste some text to add a source.")
+      return
+    }
+    if (pathSources.length >= MAX_SOURCES) {
+      setPathError(`You can keep up to ${MAX_SOURCES} sources per path. Remove one first.`)
+      return
+    }
+    setPathSources([...pathSources, doc])
+    setPathPicked([...pathPicked, doc.id])
+    setPathName("")
+    setPathText("")
+    setPathError(null)
+  }
+
+  const addPathFile = async (file: File) => {
+    const kind = sourceFileKind(file.name)
+    if (!kind) {
+      setPathError("Use a .md, .txt, or .pdf file.")
+      return
+    }
+    if (pathSources.length >= MAX_SOURCES) {
+      setPathError(`You can keep up to ${MAX_SOURCES} sources per path. Remove one first.`)
+      return
+    }
+    setPathError(null)
+    setPathBusy(true)
+    try {
+      let text = ""
+      if (kind === "pdf") {
+        const { extractPdfText } = await import("@/lib/pdf-text")
+        text = await extractPdfText(await file.arrayBuffer())
+      } else {
+        text = await file.text()
+      }
+      const doc = makeSourceDoc({ name: file.name, text })
+      if (!doc) {
+        setPathError(
+          kind === "pdf" ? "No readable text was found in that PDF." : "That file is empty."
+        )
+        return
+      }
+      setPathSources((prev) => [...prev, doc].slice(0, MAX_SOURCES))
+      setPathPicked((prev) => [...prev, doc.id])
+    } catch {
+      setPathError(
+        kind === "pdf"
+          ? "Could not read that PDF in this browser. Check that it is not password protected."
+          : "Could not read that file."
+      )
+    } finally {
+      setPathBusy(false)
+      if (pathFileRef.current) pathFileRef.current.value = ""
+    }
+  }
+
+  const togglePathSource = (id: string) => {
+    setPathPicked((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    )
+  }
+
+  const buildPathFromSources = async () => {
+    const selected = pathSources.filter((source) => pathPicked.includes(source.id))
+    if (selected.length === 0) {
+      setPathError("Pick at least one source.")
+      return
+    }
+    setPathBusy(true)
+    setPathError(null)
+    try {
+      const res = await fetch("/api/advisor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [{ role: "user", content: "Build a learning path from my material." }],
+          sources: buildSourcesPayload(selected),
+          pathBuild: true,
+          aiConfig: loadAIConfig(),
+          profile: loadLearnerProfile(),
+        }),
+      })
+      let data: any = null
+      try {
+        data = await res.json()
+      } catch {
+        data = null
+      }
+      if (!res.ok) {
+        const requestError = new Error(data?.error || `Request failed (${res.status})`) as Error & {
+          code?: string
+        }
+        requestError.code = typeof data?.code === "string" ? data.code : undefined
+        throw requestError
+      }
+      const raw = data?.choices?.[0]?.message?.content || ""
+      const { meta } = splitTeacherReply(raw)
+      const plan = meta.pathPlan ?? extractPathPlanFromRaw(raw)
+      if (!plan || plan.nodes.length === 0) {
+        setPathError(
+          plan?.thinNote ||
+            "The teacher could not build a path from this material. Add more text and try again."
+        )
+        return
+      }
+      setPathPlan(plan)
+      setPathStage("outline")
+    } catch (err: any) {
+      setPathError(describeError(err))
+    } finally {
+      setPathBusy(false)
+    }
+  }
+
+  const startBuiltPath = () => {
+    if (!pathPlan || !canStartPath(pathPlan)) return
+    const selected = pathSources.filter((source) => pathPicked.includes(source.id))
+    const firstTurn = buildPathFirstTurn(pathPlan)
+    const nextState = deriveState([firstTurn])
+    const now = Date.now()
+    const id = newSessionId()
+    const session: LearningSession = {
+      id,
+      title: planTitle(pathPlan),
+      createdAt: now,
+      updatedAt: now,
+      messages: [firstTurn],
+      nodes: nextState.nodes,
+      evidence: [],
+      task: null,
+      cards: [],
+      mastered: false,
+      resumeDone: false,
+      returnDueAt: null,
+      flow: null,
+      sources: selected,
+      masteredAt: null,
+      defenses: [],
+      milestone: null,
+      teachBack: null,
+      customTitle: true,
+    }
+    stopSpeaking()
+    saveSession(session)
+    resumedForSessionRef.current = null
+    milestoneAutoStartedRef.current = false
+    setStartMilestoneRequested(false)
+    setSessionId(id)
+    setTurns([firstTurn])
+    setLessonState(nextState)
+    setEvidence([])
+    setFlow(null)
+    setReturnDueAt(null)
+    setMasteredAt(null)
+    setDefenses([])
+    setMilestone(null)
+    setTeachBack(null)
+    sourcesRef.current = selected
+    setSources(selected)
+    setInput("")
+    setError(null)
+    autoReadRef.current = 0
+    window.history.replaceState(null, "", `/?session=${id}`)
+    closePathDialog()
+  }
+
   const check = getCheckProgress(turns)
   const composerLocked = check.open && check.stage === "confidence"
   const flowExplain = Boolean(flow && flow.stage === "explain")
@@ -1420,6 +1744,14 @@ export function LearningChat() {
                     </button>
                   ))}
                 </div>
+                <button
+                  type="button"
+                  onClick={openPathDialog}
+                  disabled={isLoading}
+                  className="btn-secondary mt-4 w-full justify-center text-[14px]"
+                >
+                  Build a path from my material
+                </button>
               </div>
             )}
 
@@ -1448,6 +1780,9 @@ export function LearningChat() {
                     recommendedReason={nextMoveOptions.recommendedReason}
                     loading={isLoading}
                     onMove={(id, label) => send(label, { visibleText: label, nextMove: id })}
+                    canRead={voiceOk}
+                    isSpeaking={speakingIndex === index}
+                    onToggleRead={() => toggleSpeak(index, turn.content)}
                   />
                 )
               }
@@ -1468,6 +1803,20 @@ export function LearningChat() {
                               : "Teacher"}
                     </span>
                     <div className="flex items-center gap-1 opacity-100 transition-opacity focus-within:opacity-100 md:opacity-0 md:group-hover:opacity-100">
+                      {voiceOk && (
+                        <button
+                          type="button"
+                          onClick={() => toggleSpeak(index, turn.content)}
+                          aria-label={
+                            speakingIndex === index
+                              ? "Stop reading aloud"
+                              : `Read reply ${index + 1} aloud`
+                          }
+                          className="min-h-[44px] rounded-full px-2 text-[12px] text-stone transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream md:min-h-[32px]"
+                        >
+                          {speakingIndex === index ? "Stop" : "Read aloud"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => copyReply(index, turn.content)}
@@ -1881,6 +2230,272 @@ export function LearningChat() {
                 Topic mastered
                 {masteredAt ? ` · ${new Date(masteredAt).toLocaleDateString()}` : ""}
               </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Build a path from the learner's own material: pick sources, then edit the outline */}
+      {showPathDialog && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Build a path from my material"
+            className="panel max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-[24px] p-5 pb-[max(20px,env(safe-area-inset-bottom))] sm:rounded-[20px] sm:p-6"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="eyebrow">Your material</p>
+                <h2 className="t-title mt-1">
+                  {pathStage === "pick" ? "Build a path from my material" : "Check your path outline"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={closePathDialog}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-stone transition-colors hover:bg-panel-2 hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+                aria-label="Close build a path"
+              >
+                ✕
+              </button>
+            </div>
+
+            {pathStage === "pick" ? (
+              <>
+                <p className="mt-2 text-[13px] leading-[1.5] text-stone">
+                  Pick one or more sources. The teacher builds a short path from that material only.
+                </p>
+
+                {pathSources.length > 0 ? (
+                  <fieldset className="mt-4">
+                    <legend className="eyebrow">Sources</legend>
+                    <ul className="mt-2 space-y-1.5">
+                      {pathSources.map((source) => (
+                        <li key={source.id}>
+                          <label className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-[12px] border border-line bg-night-2 px-3 text-[14px] text-cream-muted">
+                            <input
+                              type="checkbox"
+                              checked={pathPicked.includes(source.id)}
+                              onChange={() => togglePathSource(source.id)}
+                              className="h-4 w-4 accent-cream"
+                            />
+                            <span className="min-w-0 truncate" title={source.name}>
+                              {source.name}
+                            </span>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  </fieldset>
+                ) : (
+                  <p className="mt-3 text-[13px] leading-[1.5] text-cream-muted">
+                    No sources yet. Add a pasted note or a file below.
+                  </p>
+                )}
+
+                <div className="mt-4 border-t border-line pt-4">
+                  <label htmlFor="path-source-name" className="eyebrow">
+                    Source name (optional)
+                  </label>
+                  <input
+                    id="path-source-name"
+                    value={pathName}
+                    onChange={(e) => setPathName(e.target.value)}
+                    placeholder="Pasted notes"
+                    disabled={pathBusy}
+                    className="mt-2 w-full rounded-[14px] border border-line bg-night-2 px-3 py-2.5 text-[15px] text-cream placeholder:text-stone-dark focus:border-line-strong focus:outline-none disabled:opacity-60"
+                  />
+                  <label htmlFor="path-source-text" className="eyebrow mt-4 block">
+                    Paste text
+                  </label>
+                  <textarea
+                    id="path-source-text"
+                    value={pathText}
+                    onChange={(e) => setPathText(e.target.value)}
+                    placeholder="Paste notes, a page, or any text…"
+                    rows={4}
+                    disabled={pathBusy}
+                    className="mt-2 w-full resize-y rounded-[14px] border border-line bg-night-2 px-3 py-2.5 text-[15px] leading-[1.5] text-cream placeholder:text-stone-dark focus:border-line-strong focus:outline-none disabled:opacity-60"
+                  />
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={addPathPastedSource}
+                      disabled={pathBusy || !pathText.trim()}
+                      className="btn-secondary min-h-[44px] px-4 text-[13px]"
+                    >
+                      Add pasted text
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => pathFileRef.current?.click()}
+                      disabled={pathBusy}
+                      className="btn-secondary min-h-[44px] px-4 text-[13px]"
+                    >
+                      Choose file
+                    </button>
+                    <input
+                      ref={pathFileRef}
+                      type="file"
+                      accept=".md,.txt,.pdf,text/markdown,text/plain,application/pdf"
+                      className="sr-only"
+                      aria-label="Choose a source file for the path"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0]
+                        if (file) void addPathFile(file)
+                      }}
+                    />
+                  </div>
+                  <p className="mt-2 text-[12px] leading-[1.5] text-stone">
+                    Use a .md, .txt, or .pdf file. PDFs are read in this browser.
+                  </p>
+                </div>
+
+                {pathError && (
+                  <p role="alert" className="mt-3 text-[13px] leading-[1.5] text-[#e08a7a]">
+                    {pathError}
+                  </p>
+                )}
+
+                <div className="mt-5 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void buildPathFromSources()}
+                    disabled={pathBusy || pathPicked.length === 0}
+                    className="btn-primary min-h-[44px] px-5 text-[14px]"
+                  >
+                    {pathBusy ? "Building your path…" : "Build path"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closePathDialog}
+                    disabled={pathBusy}
+                    className="btn-secondary min-h-[44px] px-5 text-[14px]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </>
+            ) : (
+              pathPlan && (
+                <>
+                  <p className="eyebrow mt-4">Title</p>
+                  <h3 className="mt-1 text-[20px] font-medium leading-snug text-cream">
+                    {planTitle(pathPlan)}
+                  </h3>
+                  {pathPlan.thinNote && (
+                    <p
+                      role="note"
+                      className="mt-3 rounded-[12px] border border-line bg-night-2 px-3 py-2.5 text-[13px] leading-[1.5] text-cream-muted"
+                    >
+                      {pathPlan.thinNote}
+                    </p>
+                  )}
+
+                  {pathPlan.nodes.length === 0 ? (
+                    <p className="mt-4 text-[14px] leading-[1.5] text-stone">
+                      All nodes were dropped. Close this and build the path again.
+                    </p>
+                  ) : (
+                    <ol className="mt-4 space-y-3">
+                      {pathPlan.nodes.map((node, index) => (
+                        <li
+                          key={index}
+                          className="rounded-[14px] border border-line bg-night-2 p-3"
+                        >
+                          <label htmlFor={`path-node-${index}`} className="eyebrow">
+                            Node {index + 1}
+                          </label>
+                          <input
+                            id={`path-node-${index}`}
+                            aria-label={`Node ${index + 1} title`}
+                            value={node.title}
+                            onChange={(e) =>
+                              setPathPlan((plan) =>
+                                plan ? renamePathNode(plan, index, e.target.value) : plan
+                              )
+                            }
+                            className="mt-1.5 w-full rounded-[12px] border border-line bg-night px-3 py-2 text-[15px] text-cream focus:border-line-strong focus:outline-none"
+                          />
+                          {node.goal && (
+                            <p className="mt-2 text-[13px] leading-[1.5] text-cream-muted">
+                              Goal: {node.goal}
+                            </p>
+                          )}
+                          {node.task && (
+                            <p className="mt-1 text-[13px] leading-[1.5] text-stone">
+                              First task: {node.task}
+                            </p>
+                          )}
+                          <div className="mt-2.5 flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPathPlan((plan) =>
+                                  plan ? movePathNode(plan, index, -1) : plan
+                                )
+                              }
+                              disabled={index === 0}
+                              aria-label={`Move node ${index + 1} up`}
+                              className="btn-ghost min-h-[44px] px-3 text-[12px] disabled:opacity-30"
+                            >
+                              Up
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPathPlan((plan) =>
+                                  plan ? movePathNode(plan, index, 1) : plan
+                                )
+                              }
+                              disabled={index === pathPlan.nodes.length - 1}
+                              aria-label={`Move node ${index + 1} down`}
+                              className="btn-ghost min-h-[44px] px-3 text-[12px] disabled:opacity-30"
+                            >
+                              Down
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPathPlan((plan) => (plan ? dropPathNode(plan, index) : plan))
+                              }
+                              aria-label={`Drop node ${index + 1}`}
+                              className="btn-ghost min-h-[44px] px-3 text-[12px] hover:text-[#e08a7a]"
+                            >
+                              Drop
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+
+                  {pathPlan.nodes.length > 0 && !canStartPath(pathPlan) && (
+                    <p role="alert" className="mt-3 text-[13px] leading-[1.5] text-[#e08a7a]">
+                      Every node needs a title before you start.
+                    </p>
+                  )}
+
+                  <div className="mt-5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={startBuiltPath}
+                      disabled={!canStartPath(pathPlan)}
+                      className="btn-primary min-h-[44px] px-5 text-[14px]"
+                    >
+                      Start this path
+                    </button>
+                    <button
+                      type="button"
+                      onClick={closePathDialog}
+                      className="btn-secondary min-h-[44px] px-5 text-[14px]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </>
+              )
             )}
           </div>
         </div>

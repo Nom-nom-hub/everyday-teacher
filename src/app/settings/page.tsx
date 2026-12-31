@@ -22,6 +22,7 @@ import {
   isKnownModel,
   isModelRefusal,
 } from "@/lib/ai/models"
+import { browserHasVoice } from "@/lib/speech"
 
 function friendlyTestError(raw: string, fallback: string, code?: string): string {
   const message = raw || fallback
@@ -47,11 +48,21 @@ export default function SettingsPage() {
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [voiceOk, setVoiceOk] = useState(false)
 
   useEffect(() => {
     setConfig(loadAIConfig())
     setProfile(loadLearnerProfile())
     setLoaded(true)
+    const updateVoice = () => setVoiceOk(browserHasVoice())
+    updateVoice()
+    window.addEventListener("voiceschanged", updateVoice)
+    const synth = (window as unknown as { speechSynthesis?: SpeechSynthesis }).speechSynthesis
+    synth?.addEventListener?.("voiceschanged", updateVoice)
+    return () => {
+      window.removeEventListener("voiceschanged", updateVoice)
+      synth?.removeEventListener?.("voiceschanged", updateVoice)
+    }
   }, [])
 
   const update = (field: keyof AIConfig, value: string) => {
@@ -77,6 +88,20 @@ export default function SettingsPage() {
       level: profile.level,
       style: profile.style,
       goal: profile.goal.trim().slice(0, 200),
+      readAloud: profile.readAloud,
+    })
+    setSaved(true)
+    setTestResult(null)
+  }
+
+  const toggleReadAloud = (checked: boolean) => {
+    const next = { ...profile, readAloud: checked }
+    setProfile(next)
+    saveLearnerProfile({
+      level: next.level,
+      style: next.style,
+      goal: next.goal.trim().slice(0, 200),
+      readAloud: next.readAloud,
     })
     setSaved(true)
     setTestResult(null)
@@ -305,6 +330,31 @@ export default function SettingsPage() {
                   disabled={!loaded}
                 />
               </div>
+
+              {voiceOk && (
+                <label
+                  htmlFor="read-aloud"
+                  className="flex cursor-pointer items-center justify-between gap-4 rounded-[16px] border border-line bg-night-2 px-4 py-3"
+                >
+                  <span>
+                    <span className="block text-[14px] font-medium text-cream">
+                      Read replies aloud
+                    </span>
+                    <span className="mt-0.5 block text-[12px] leading-[1.5] text-stone">
+                      Uses your browser&apos;s own voice. Off until you turn it on.
+                    </span>
+                  </span>
+                  <input
+                    id="read-aloud"
+                    type="checkbox"
+                    role="switch"
+                    checked={profile.readAloud}
+                    onChange={(e) => toggleReadAloud(e.target.checked)}
+                    disabled={!loaded}
+                    className="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full border border-line-strong bg-night transition-colors checked:border-cream checked:bg-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream disabled:opacity-60"
+                  />
+                </label>
+              )}
             </div>
           </section>
 

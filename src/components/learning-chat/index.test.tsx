@@ -341,4 +341,90 @@ describe('LearningChat reload and resume', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(getSession('s1')).toBeNull()
   })
+
+  it('builds a path from material, edits the outline, and starts a normal topic', async () => {
+    saveAIConfig({
+      apiKey: 'sk-test',
+      baseUrl: 'https://www.freeai.com/api/v1',
+      model: 'auto/coding:free',
+    })
+    const pathMeta =
+      '<!--meta {"phase":"teach","pathPlan":{"title":"Budget Basics","nodes":[' +
+      '{"title":"List income","goal":"Know what comes in.","task":"Write your monthly income."},' +
+      '{"title":"List fixed costs","goal":"Spot fixed costs.","task":"Name two fixed costs."},' +
+      '{"title":"List variable costs","goal":"Spot variable costs.","task":"Name two variable costs."},' +
+      '{"title":"Find the gap","goal":"Compare in and out.","task":"Subtract costs from income."}' +
+      ']},"nodes":[],"mastered":false}-->'
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: pathMeta } }] }),
+    })
+
+    render(<LearningChat />)
+    fireEvent.click(screen.getByRole('button', { name: 'Build a path from my material' }))
+
+    fireEvent.change(screen.getByLabelText('Source name (optional)'), { target: { value: 'Notes' } })
+    fireEvent.change(screen.getByLabelText('Paste text'), {
+      target: {
+        value:
+          'Income is money in. Fixed costs stay the same. Variable costs change. The gap is what is left.',
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add pasted text' }))
+    expect((screen.getByRole('checkbox', { name: /Notes/ }) as HTMLInputElement).checked).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Build path' }))
+    expect(await screen.findByText('Check your path outline')).toBeTruthy()
+    expect(screen.getByText('Budget Basics')).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body ?? '{}'))
+    expect(body.pathBuild).toBe(true)
+    expect(body.sources).toHaveLength(1)
+
+    const titleInputs = () => screen.getAllByLabelText(/^Node \d+ title$/) as HTMLInputElement[]
+
+    // Rename node 1, move node 2 up, drop node 4.
+    fireEvent.change(titleInputs()[0], { target: { value: 'List all income' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Move node 2 up' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Drop node 4' }))
+    expect(titleInputs().map((i) => i.value)).toEqual([
+      'List fixed costs',
+      'List all income',
+      'List variable costs',
+    ])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start this path' }))
+    await waitFor(() => expect(loadSessions()).toHaveLength(1))
+    const session = loadSessions()[0]
+    expect(session.title).toBe('Budget Basics')
+    expect(session.nodes.map((n) => n.title)).toEqual([
+      'List fixed costs',
+      'List all income',
+      'List variable costs',
+    ])
+    expect(session.nodes[0].state).toBe('learning')
+    expect(session.sources?.map((s) => s.name)).toEqual(['Notes'])
+    expect(session.messages[0].meta).toMatchObject({ phase: 'check', checkNode: 0 })
+    expect(session.messages[0].content).toContain('Name two fixed costs.')
+    expect(screen.queryByText('Check your path outline')).toBeNull()
+  })
+
+  it('leaves everything as it was when the path outline is cancelled', () => {
+    saveAIConfig({
+      apiKey: 'sk-test',
+      baseUrl: 'https://www.freeai.com/api/v1',
+      model: 'auto/coding:free',
+    })
+    render(<LearningChat />)
+    fireEvent.click(screen.getByRole('button', { name: 'Build a path from my material' }))
+    fireEvent.change(screen.getByLabelText('Paste text'), {
+      target: { value: 'Some source text for a path.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add pasted text' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog', { name: 'Build a path from my material' })).toBeNull()
+    expect(loadSessions()).toHaveLength(0)
+    expect(screen.queryByText('Pasted notes')).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 })

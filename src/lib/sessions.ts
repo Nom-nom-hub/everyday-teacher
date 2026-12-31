@@ -112,6 +112,8 @@ export interface LearningSession {
   milestone?: MilestoneState | null
   // An in-progress teach-back on a mastered node.
   teachBack?: TeachBackState | null
+  // True for a topic started from a built path, so the plan title stays.
+  customTitle?: boolean
 }
 
 // Topic title from the first learner message. Cut at a word boundary so a
@@ -366,6 +368,7 @@ export function normalizeSession(s: any): LearningSession | null {
     defenses: normalizeDefenses(s.defenses),
     milestone: normalizeMilestone(s.milestone),
     teachBack: normalizeTeachBack(s.teachBack),
+    ...(s.customTitle === true ? { customTitle: true } : {}),
   }
 }
 
