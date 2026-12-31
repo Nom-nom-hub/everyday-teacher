@@ -1638,7 +1638,7 @@ export function LearningChat() {
             ? "Write your answer..."
             : check.open && check.stage === "reasoning"
               ? "Explain your reasoning..."
-              : "Tell the teacher what you want to learn..."
+              : "What do you want to learn?"
 
   return (
     <>
