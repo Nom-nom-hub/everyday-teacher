@@ -37,6 +37,15 @@ import {
   nextReturnDueAt,
 } from "@/lib/revision"
 import {
+  MAX_SOURCES,
+  addSourceToList,
+  buildSourcesPayload,
+  makeSourceDoc,
+  removeSourceFromList,
+  sourceFileKind,
+  type SourceDoc,
+} from "@/lib/sources"
+import {
   getSession,
   makeSessionTitle,
   newSessionId,
@@ -103,6 +112,13 @@ export function LearningChat() {
   const [error, setError] = useState<string | null>(null)
   const [flow, setFlow] = useState<LearningFlow | null>(null)
   const [returnDueAt, setReturnDueAt] = useState<number | null>(null)
+  const [sources, setSources] = useState<SourceDoc[]>([])
+  const [showSourceDialog, setShowSourceDialog] = useState(false)
+  const [sourceName, setSourceName] = useState("")
+  const [sourceText, setSourceText] = useState("")
+  const [sourceError, setSourceError] = useState<string | null>(null)
+  const [sourceBusy, setSourceBusy] = useState(false)
+  const [sourceDragOver, setSourceDragOver] = useState(false)
   const [ready, setReady] = useState(false)
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
   const [showCards, setShowCards] = useState(false)
@@ -111,6 +127,8 @@ export function LearningChat() {
   const [cardFlipped, setCardFlipped] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const sourceFileRef = useRef<HTMLInputElement>(null)
+  const sourcesRef = useRef<SourceDoc[]>([])
   // The session id that already started a welcome-back recap in this mount.
   const resumedForSessionRef = useRef<string | null>(null)
 
@@ -175,6 +193,9 @@ export function LearningChat() {
           setEvidence(session.evidence)
           setFlow(nextFlow)
           setReturnDueAt(session.returnDueAt ?? null)
+          const loadedSources = session.sources ?? []
+          sourcesRef.current = loadedSources
+          setSources(loadedSources)
           setReady(true)
           persist(session.id, nextTurns, nextState, session.evidence, {
             flow: nextFlow,
@@ -251,6 +272,9 @@ export function LearningChat() {
         setEvidence(session.evidence)
         setFlow(savedFlow)
         setReturnDueAt(session.returnDueAt ?? null)
+        const loadedSources = session.sources ?? []
+        sourcesRef.current = loadedSources
+        setSources(loadedSources)
         setReady(true)
 
         if (shouldResume) {
@@ -282,13 +306,16 @@ export function LearningChat() {
   }, [input])
 
   useEffect(() => {
-    if (!mapOpen) return
+    if (!mapOpen && !showSourceDialog) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMapOpen(false)
+      if (e.key === "Escape") {
+        setMapOpen(false)
+        setShowSourceDialog(false)
+      }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [mapOpen])
+  }, [mapOpen, showSourceDialog])
 
   const persist = useCallback(
     (
@@ -300,6 +327,7 @@ export function LearningChat() {
         resumeDone?: boolean
         flow?: LearningFlow | null
         returnDueAt?: number | null
+        sources?: SourceDoc[]
       } = {}
     ): string => {
       const existing = id ? getSession(id) : null
@@ -324,6 +352,7 @@ export function LearningChat() {
             ? overrides.returnDueAt
             : existing?.returnDueAt ?? null,
         flow: overrides.flow !== undefined ? overrides.flow : existing?.flow ?? null,
+        sources: overrides.sources !== undefined ? overrides.sources : existing?.sources ?? [],
       }
       saveSession(session)
       return idToUse
@@ -341,12 +370,113 @@ export function LearningChat() {
     setError(null)
     setFlow(null)
     setReturnDueAt(null)
+    sourcesRef.current = []
+    setSources([])
+    setShowSourceDialog(false)
+    setSourceName("")
+    setSourceText("")
+    setSourceError(null)
     setShowCards(false)
     setMapOpen(false)
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", "/")
     }
     inputRef.current?.focus()
+  }
+
+  const saveSources = (next: SourceDoc[]) => {
+    sourcesRef.current = next
+    setSources(next)
+    const savedId = persist(sessionId, turns, lessonState, evidence, { sources: next })
+    if (!sessionId) {
+      setSessionId(savedId)
+      window.history.replaceState(null, "", `/?session=${savedId}`)
+    }
+  }
+
+  const addSourceDoc = (doc: SourceDoc | null, emptyMessage: string): boolean => {
+    const current = sourcesRef.current
+    if (current.length >= MAX_SOURCES) {
+      setSourceError(`You can keep up to ${MAX_SOURCES} sources per topic. Remove one first.`)
+      return false
+    }
+    if (!doc) {
+      setSourceError(emptyMessage)
+      return false
+    }
+    saveSources(addSourceToList(current, doc))
+    setSourceError(null)
+    return true
+  }
+
+  const handleSourceFile = async (file: File) => {
+    const kind = sourceFileKind(file.name)
+    if (!kind) {
+      setSourceError("Use a .md, .txt, or .pdf file.")
+      return
+    }
+    if (sourcesRef.current.length >= MAX_SOURCES) {
+      setSourceError(`You can keep up to ${MAX_SOURCES} sources per topic. Remove one first.`)
+      return
+    }
+    setSourceError(null)
+    setSourceBusy(true)
+    try {
+      let text = ""
+      if (kind === "pdf") {
+        const { extractPdfText } = await import("@/lib/pdf-text")
+        text = await extractPdfText(await file.arrayBuffer())
+      } else {
+        text = await file.text()
+      }
+      const doc = makeSourceDoc({ name: file.name, text })
+      const added = addSourceDoc(
+        doc,
+        kind === "pdf" ? "No readable text was found in that PDF." : "That file is empty."
+      )
+      if (added) {
+        setShowSourceDialog(false)
+        setSourceName("")
+        setSourceText("")
+      }
+    } catch {
+      setSourceError(
+        kind === "pdf"
+          ? "Could not read that PDF in this browser. Check that it is not password protected."
+          : "Could not read that file."
+      )
+    } finally {
+      setSourceBusy(false)
+      if (sourceFileRef.current) sourceFileRef.current.value = ""
+    }
+  }
+
+  const handleAddPastedSource = () => {
+    const doc = makeSourceDoc({ name: sourceName, text: sourceText })
+    if (addSourceDoc(doc, "Paste some text to add a source.")) {
+      setSourceName("")
+      setSourceText("")
+      setSourceError(null)
+      setShowSourceDialog(false)
+    }
+  }
+
+  const removeSource = (id: string) => {
+    saveSources(removeSourceFromList(sourcesRef.current, id))
+  }
+
+  const onSourceDragOver = (e: React.DragEvent) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault()
+      setSourceDragOver(true)
+    }
+  }
+
+  const onSourceDrop = (e: React.DragEvent) => {
+    e.preventDefault()
+    setSourceDragOver(false)
+    const file = e.dataTransfer?.files?.[0]
+    if (file) void handleSourceFile(file)
   }
 
   const requestReply = async (
@@ -363,6 +493,7 @@ export function LearningChat() {
         checkResult: options.checkResult,
         nextMove: options.nextMove,
         revisionCase: options.revisionCase,
+        sources: buildSourcesPayload(sourcesRef.current),
         mastery: buildMasteryPayload(stateForRequest),
         aiConfig: loadAIConfig(),
         profile: loadLearnerProfile(),
@@ -758,9 +889,7 @@ export function LearningChat() {
 
   const check = getCheckProgress(turns)
   const composerLocked = check.open && check.stage === "confidence"
-  const flowNodeIndex = flow ? lessonState.nodes.findIndex((n) => n.id === flow.nodeId) : -1
-  const flowNode = flowNodeIndex >= 0 ? lessonState.nodes[flowNodeIndex] : null
-  const flowExplain = Boolean(flow && flow.stage === "explain" && flowNode)
+  const flowExplain = Boolean(flow && flow.stage === "explain")
   const nextMoveOptions = getNextMoveOptions(lessonState)
   const hasConversation = turns.length > 0
   const hasNodes = lessonState.nodes.length > 0
@@ -1020,27 +1149,14 @@ export function LearningChat() {
             </div>
           )}
 
-          {/* Spaced return or revision: the learner explains first */}
-          {flowExplain && flow && (
-            <div className="border-t border-line px-4 py-4 md:px-6">
-              <div className="panel-soft p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="eyebrow">
-                    {flow.kind === "return" ? "Spaced return" : "Revision"}
-                  </span>
-                  <span className="tabular text-[12px] text-stone">
-                    Node {flowNodeIndex + 1} of {lessonState.nodes.length}
-                  </span>
-                </div>
-                <p className="mt-2 text-[14px] leading-[1.55] text-cream-muted">
-                  {flow.kind === "return"
-                    ? "Answer in the chat: what would you change, and why?"
-                    : "Explain this idea in the chat, in your own words. Then you will get one fresh case."}
-                </p>
-                <p className="mt-2 text-[12px] leading-[1.5] text-stone">
-                  The node {flowNode ? `“${flowNode.title}”` : ""} stays open until you explain it and handle one fresh case.
-                </p>
-              </div>
+          {/* Spaced return or revision: input hint only. The prompt stays in the transcript. */}
+          {flowExplain && (
+            <div className="border-t border-line px-4 py-2.5 md:px-6">
+              <p className="text-[12px] leading-[1.5] text-stone">
+                {flow?.kind === "return"
+                  ? "Type your answer in the chat below."
+                  : "Type your explanation in the chat below."}
+              </p>
             </div>
           )}
 
@@ -1124,9 +1240,57 @@ export function LearningChat() {
               e.preventDefault()
               if (!composerLocked) send(input)
             }}
+            onDragOver={onSourceDragOver}
+            onDragLeave={() => setSourceDragOver(false)}
+            onDrop={onSourceDrop}
             className="border-t border-line px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))] md:px-6 md:py-4"
           >
-            <div className="flex items-end gap-2 rounded-[18px] border border-line bg-night-2 p-2 focus-within:border-line-strong">
+            <div className="mb-2.5 flex flex-wrap items-center gap-2">
+              {sources.map((source) => (
+                <span
+                  key={source.id}
+                  className="inline-flex min-h-[44px] max-w-full items-center gap-0.5 rounded-full border border-line bg-night-2 pl-3 pr-0.5 text-[12px] text-cream-muted"
+                >
+                  <span className="max-w-[160px] truncate" title={source.name}>
+                    {source.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeSource(source.id)}
+                    aria-label={`Remove source ${source.name}`}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-stone transition-colors hover:bg-panel-2 hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+                  >
+                    ✕
+                  </button>
+                </span>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setSourceError(null)
+                  setShowSourceDialog(true)
+                }}
+                className="inline-flex min-h-[44px] items-center rounded-full border border-line bg-night-2 px-4 text-[13px] text-cream-muted transition-colors hover:border-line-strong hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+                aria-haspopup="dialog"
+              >
+                + Add source
+              </button>
+              {sourceBusy && (
+                <span role="status" aria-live="polite" className="text-[12px] text-stone">
+                  Reading source…
+                </span>
+              )}
+            </div>
+            {sourceError && !showSourceDialog && (
+              <p role="alert" className="mb-2 text-[12px] leading-[1.5] text-[#e08a7a]">
+                {sourceError}
+              </p>
+            )}
+            <div
+              className={`flex items-end gap-2 rounded-[18px] border bg-night-2 p-2 focus-within:border-line-strong ${
+                sourceDragOver ? "border-cream" : "border-line"
+              }`}
+            >
               <label htmlFor="learning-chat-input" className="sr-only">
                 What do you want to learn?
               </label>
@@ -1213,6 +1377,127 @@ export function LearningChat() {
             {lessonState.mastered && solid === lessonState.nodes.length && (
               <p className="mt-4 rounded-full bg-cream px-3 py-1.5 text-center text-[12px] font-medium text-night">
                 Topic mastered
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Add source dialog: pasted text or a dropped/chosen .md, .txt, or .pdf */}
+      {showSourceDialog && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add source"
+            className="panel max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-[24px] p-5 pb-[max(20px,env(safe-area-inset-bottom))] sm:rounded-[20px] sm:p-6"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="eyebrow">Your source</p>
+                <h2 className="t-title mt-1">Add source</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSourceDialog(false)}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-stone transition-colors hover:bg-panel-2 hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+                aria-label="Close add source"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="mt-2 text-[13px] leading-[1.5] text-stone">
+              Sources stay in this browser with this topic. The teacher uses them to ground its reply and names the source.
+            </p>
+
+            <div className="mt-4">
+              <label htmlFor="source-name" className="eyebrow">
+                Source name (optional)
+              </label>
+              <input
+                id="source-name"
+                value={sourceName}
+                onChange={(e) => setSourceName(e.target.value)}
+                placeholder="Pasted notes"
+                disabled={sourceBusy}
+                className="mt-2 w-full rounded-[14px] border border-line bg-night-2 px-3 py-2.5 text-[15px] text-cream placeholder:text-stone-dark focus:border-line-strong focus:outline-none disabled:opacity-60"
+              />
+              <label htmlFor="source-text" className="eyebrow mt-4 block">
+                Paste text
+              </label>
+              <textarea
+                id="source-text"
+                value={sourceText}
+                onChange={(e) => setSourceText(e.target.value)}
+                placeholder="Paste notes, a page, or any text…"
+                rows={5}
+                disabled={sourceBusy}
+                className="mt-2 w-full resize-y rounded-[14px] border border-line bg-night-2 px-3 py-2.5 text-[15px] leading-[1.5] text-cream placeholder:text-stone-dark focus:border-line-strong focus:outline-none disabled:opacity-60"
+              />
+              <button
+                type="button"
+                onClick={handleAddPastedSource}
+                disabled={sourceBusy || !sourceText.trim()}
+                className="btn-primary mt-3 w-full"
+              >
+                Add pasted text
+              </button>
+            </div>
+
+            <div className="my-5 flex items-center gap-3 text-[12px] text-stone">
+              <span className="h-px flex-1 bg-line" aria-hidden="true" />
+              or add a file
+              <span className="h-px flex-1 bg-line" aria-hidden="true" />
+            </div>
+
+            <div
+              onDragOver={(e) => {
+                if (e.dataTransfer?.types?.includes("Files")) {
+                  e.preventDefault()
+                  setSourceDragOver(true)
+                }
+              }}
+              onDragLeave={() => setSourceDragOver(false)}
+              onDrop={onSourceDrop}
+              className={`rounded-[16px] border border-dashed p-4 text-center transition-colors ${
+                sourceDragOver ? "border-cream bg-night-2" : "border-line-strong"
+              }`}
+            >
+              <p className="text-[14px] leading-[1.5] text-cream-muted">
+                Drop a .md, .txt, or .pdf file here
+              </p>
+              <button
+                type="button"
+                onClick={() => sourceFileRef.current?.click()}
+                disabled={sourceBusy}
+                className="btn-secondary mt-3 min-h-[44px] px-4 text-[13px]"
+              >
+                Choose file
+              </button>
+              <p className="mt-2 text-[12px] leading-[1.5] text-stone">
+                PDFs are read in this browser. Nothing is uploaded.
+              </p>
+              <input
+                ref={sourceFileRef}
+                type="file"
+                accept=".md,.txt,.pdf,text/markdown,text/plain,application/pdf"
+                className="sr-only"
+                aria-label="Choose a source file"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) void handleSourceFile(file)
+                }}
+              />
+            </div>
+
+            {sourceBusy && (
+              <p role="status" aria-live="polite" className="mt-3 text-[13px] text-stone">
+                Reading source…
+              </p>
+            )}
+            {sourceError && (
+              <p role="alert" className="mt-3 text-[13px] leading-[1.5] text-[#e08a7a]">
+                {sourceError}
               </p>
             )}
           </div>
