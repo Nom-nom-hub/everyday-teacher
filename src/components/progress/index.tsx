@@ -256,6 +256,56 @@ export function ProgressDashboard() {
                     <p className="text-[13px] leading-[1.55] text-cream-muted">
                       {topicHonestLine(topic)}
                     </p>
+
+                    {(topic.mastered || topic.milestoneReady) && (
+                      <p className="flex flex-wrap items-center gap-2 text-[13px]">
+                        {topic.mastered ? (
+                          <span className="rounded-full bg-cream px-2.5 py-1 text-[11px] font-medium text-night">
+                            Mastered
+                            {topic.masteredAt
+                              ? ` · ${new Date(topic.masteredAt).toLocaleDateString()}`
+                              : ""}
+                          </span>
+                        ) : (
+                          <span className="rounded-full border border-cream/40 px-2.5 py-1 text-[11px] font-medium text-cream">
+                            Ready for your milestone
+                          </span>
+                        )}
+                      </p>
+                    )}
+
+                    {topic.defenses.length > 0 && (
+                      <details className="rounded-[14px] border border-line bg-night-2 px-3 py-2">
+                        <summary className="cursor-pointer text-[13px] font-medium text-cream">
+                          Read defense
+                        </summary>
+                        <div className="mt-3 space-y-3 border-t border-line pt-3">
+                          {topic.defenses.map((defense, index) => (
+                            <div key={`${defense.date}:${index}`}>
+                              <p className="text-[12px] text-stone">
+                                {defense.passed ? "Passed" : "Not passed"} · {defense.outcome} ·{" "}
+                                <span className="tabular">
+                                  {new Date(defense.date).toLocaleDateString()}
+                                </span>
+                              </p>
+                              <p className="mt-1 whitespace-pre-wrap break-words text-[14px] leading-[1.55] text-cream-muted">
+                                {defense.text}
+                              </p>
+                              {defense.note && (
+                                <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-stone">
+                                  {defense.note}
+                                </p>
+                              )}
+                              {defense.weakestNodeTitles.length > 0 && (
+                                <p className="mt-1 text-[12px] text-[#e08a7a]">
+                                  Back to shaky: {defense.weakestNodeTitles.join(", ")}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
                   </div>
                 </li>
               ))}

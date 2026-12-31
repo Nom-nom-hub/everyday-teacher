@@ -83,7 +83,7 @@ describe('mastery map', () => {
     expect(state.nodes[0].state).toBe('mastered')
   })
 
-  it('marks the first open node as learning and mastered when all are solid', () => {
+  it('marks the first open node as learning and readies the milestone when all are solid', () => {
     let state = stateWithPlan(['One', 'Two'])
     expect(state.nodes[1].state).toBe('not_started')
     state = mergeMeta(state, { phase: 'result', checkNode: 0, resultWord: 'Solid' })
@@ -91,7 +91,8 @@ describe('mastery map', () => {
     expect(state.nodes[1].state).toBe('learning')
     state = mergeMeta(state, { phase: 'result', checkNode: 1, resultWord: 'Solid' })
     expect(state.nodes[1].state).toBe('mastered')
-    expect(state.mastered).toBe(true)
+    // All nodes mastered readies the milestone; only a passed defense marks the topic mastered.
+    expect(state.mastered).toBe(false)
   })
 
   it('counts retries on non-solid results and hides try_again after two tries', () => {

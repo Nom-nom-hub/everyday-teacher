@@ -55,9 +55,13 @@ function NodeMarker({ node, isCurrent }: { node: MasteryNode; isCurrent: boolean
 export function MasteryPathList({
   nodes,
   currentIndex,
+  onTeachBack,
+  teachBackDisabled = false,
 }: {
   nodes: MasteryNode[]
   currentIndex: number | null
+  onTeachBack?: (node: MasteryNode) => void
+  teachBackDisabled?: boolean
 }) {
   return (
     <ol className="space-y-1">
@@ -66,25 +70,35 @@ export function MasteryPathList({
         return (
           <li
             key={node.id}
-            className={`flex items-start gap-3 rounded-[12px] px-2 py-2.5 ${
-              isCurrent ? "bg-night-2" : ""
-            }`}
+            className={`rounded-[12px] px-2 py-2.5 ${isCurrent ? "bg-night-2" : ""}`}
           >
-            <NodeMarker node={node} isCurrent={isCurrent} />
-            <span
-              className={`min-w-0 flex-1 break-words text-[14px] leading-snug ${
-                isCurrent ? "text-cream" : node.state === "mastered" ? "text-stone" : "text-cream-muted"
-              }`}
-            >
-              {node.title}
-            </span>
-            <span
-              className={`mt-0.5 shrink-0 text-[11px] ${
-                isCurrent ? "text-cream" : "text-stone-dark"
-              }`}
-            >
-              {stateLabel(node, isCurrent)}
-            </span>
+            <div className="flex items-start gap-3">
+              <NodeMarker node={node} isCurrent={isCurrent} />
+              <span
+                className={`min-w-0 flex-1 break-words text-[14px] leading-snug ${
+                  isCurrent ? "text-cream" : node.state === "mastered" ? "text-stone" : "text-cream-muted"
+                }`}
+              >
+                {node.title}
+              </span>
+              <span
+                className={`mt-0.5 shrink-0 text-[11px] ${
+                  isCurrent ? "text-cream" : "text-stone-dark"
+                }`}
+              >
+                {stateLabel(node, isCurrent)}
+              </span>
+            </div>
+            {node.state === "mastered" && onTeachBack && (
+              <button
+                type="button"
+                onClick={() => onTeachBack(node)}
+                disabled={teachBackDisabled}
+                className="btn-secondary ml-7 mt-2 min-h-[44px] px-4 text-[12px]"
+              >
+                Teach it back
+              </button>
+            )}
           </li>
         )
       })}
@@ -98,10 +112,16 @@ export function MasteryPathPanel({
   nodes,
   currentIndex,
   mastered,
+  masteredAt = null,
+  onTeachBack,
+  teachBackDisabled = false,
 }: {
   nodes: MasteryNode[]
   currentIndex: number | null
   mastered: boolean
+  masteredAt?: number | null
+  onTeachBack?: (node: MasteryNode) => void
+  teachBackDisabled?: boolean
 }) {
   const total = nodes.length
   const solid = masteredCount(nodes)
@@ -149,12 +169,18 @@ export function MasteryPathPanel({
           </div>
 
           <div className="mt-5 border-t border-line pt-3">
-            <MasteryPathList nodes={nodes} currentIndex={currentIndex} />
+            <MasteryPathList
+              nodes={nodes}
+              currentIndex={currentIndex}
+              onTeachBack={onTeachBack}
+              teachBackDisabled={teachBackDisabled}
+            />
           </div>
 
           {mastered && allSolid && (
             <p className="mt-4 rounded-full bg-cream px-3 py-1.5 text-center text-[12px] font-medium text-night">
               Topic mastered
+              {masteredAt ? ` · ${new Date(masteredAt).toLocaleDateString()}` : ""}
             </p>
           )}
         </>

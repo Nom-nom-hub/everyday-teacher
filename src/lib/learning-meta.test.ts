@@ -105,4 +105,26 @@ describe('splitTeacherReply', () => {
     expect(text).toBe('Hi')
     expect(meta.phase).toBe('teach')
   })
+
+  it('parses milestone tasks, weakest nodes, and teach-back verdicts', () => {
+    const prep = splitTeacherReply(
+      '<!--meta {"phase":"teach","milestoneTasks":[{"nodeIndex":0,"task":"Task one"},{"nodeIndex":2,"task":"Task three"}]}-->'
+    )
+    expect(prep.text).toBe('')
+    expect(prep.meta.milestoneTasks).toEqual([
+      { nodeIndex: 0, task: 'Task one' },
+      { nodeIndex: 2, task: 'Task three' },
+    ])
+
+    const defense = splitTeacherReply(
+      '**Result: Not yet**\n\nSome gap.\n<!--meta {"phase":"result","resultWord":"Not yet","weakestNodes":[2,2,-1,"x"]}-->'
+    )
+    expect(defense.meta.resultWord).toBe('Not yet')
+    expect(defense.meta.weakestNodes).toEqual([2])
+
+    const teachBack = splitTeacherReply(
+      'Clear enough.\n<!--meta {"phase":"teach","teachBackClear":false}-->'
+    )
+    expect(teachBack.meta.teachBackClear).toBe(false)
+  })
 })
