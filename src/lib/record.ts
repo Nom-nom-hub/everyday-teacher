@@ -88,7 +88,8 @@ function dayKey(timestamp: number): string {
 }
 
 function displayProgramTitle(text: string): string {
-  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text
+  // Keep the program name and capitalisation the same as the catalog department.
+  return text ? inferDepartment(text) : text
 }
 
 export function buildLearningRecord(sessions: LearningSession[], now = Date.now()): LearningRecord {

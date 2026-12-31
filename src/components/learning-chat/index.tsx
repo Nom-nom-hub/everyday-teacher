@@ -6,6 +6,12 @@ import { loadAIConfig, loadLearnerProfile } from "@/lib/ai/client-config"
 import { MODEL_REFUSED_MESSAGE, isModelRefusal } from "@/lib/ai/models"
 import { RichText } from "@/components/markdown"
 import { TodayCard } from "@/components/today-card"
+import { OfficeHoursReviewCard } from "@/components/office-hours-review"
+import {
+  acknowledgeOfficeHoursOccurrence,
+  loadOfficeHours,
+} from "@/lib/office-hours"
+import { buildOfficeHoursReview, type OfficeHoursReview } from "@/lib/advisor"
 import { MasteryPathList, MasteryPathPanel, NODE_BAR_COLORS } from "@/components/mastery-path"
 import { ResultCard } from "@/components/result-card"
 import { LessonDiagramView } from "@/components/lesson-diagram"
@@ -115,6 +121,7 @@ import {
 import type { ProgramPlan } from "@/lib/program"
 import {
   getSession,
+  loadSessions,
   makeSessionTitle,
   newSessionId,
   saveSession,
@@ -292,6 +299,7 @@ export function LearningChat() {
   const [programInitialGoal, setProgramInitialGoal] = useState("")
   const [programSessionId, setProgramSessionId] = useState<string | null>(null)
   const [program, setProgram] = useState<ProgramPlan | null>(null)
+  const [officeReview, setOfficeReview] = useState<OfficeHoursReview | null>(null)
   const programRef = useRef<ProgramPlan | null>(null)
   const sessionIdRef = useRef<string | null>(null)
   const [courseLines, setCourseLines] = useState<Record<string, string>>({})
@@ -422,6 +430,22 @@ export function LearningChat() {
     const wantsContinue = params.get("continue") === "1"
     const reviseParam = params.get("revise")
     const courseParam = params.get("course")
+    const lessonParam = params.get("lesson")
+
+    // Office hours from Learn's Today card: show the short review built from
+    // the real record, then mark this weekly occurrence handled once.
+    if (params.get("office") === "1") {
+      const now = Date.now()
+      const savedBooking = loadOfficeHours()
+      const review = buildOfficeHoursReview(loadSessions(), savedBooking, now)
+      acknowledgeOfficeHoursOccurrence(now)
+      window.history.replaceState(null, "", "/")
+      stopSpeaking()
+      setOfficeReview(review)
+      setReady(true)
+      return
+    }
+
     if (id) {
       const session = getSession(id)
       if (session) {
@@ -444,10 +468,15 @@ export function LearningChat() {
         if (loadedProgram && courseParam) {
           const targetCourse = loadedProgram.courses.find((course) => course.id === courseParam)
           if (targetCourse && targetCourse.status === "ready" && (targetCourse.lessons?.length ?? 0) > 0) {
+            const rawLessonIndex = Number(lessonParam)
+            const lessonIndex =
+              lessonParam !== null && Number.isInteger(rawLessonIndex) && rawLessonIndex >= 0
+                ? Math.min(rawLessonIndex, (targetCourse.lessons?.length ?? 1) - 1)
+                : 0
             const nextProgram = { ...loadedProgram, activeCourseId: targetCourse.id }
             programRef.current = nextProgram
             setProgram(nextProgram)
-            const turn = buildLessonTurn(nextProgram, targetCourse, 0)
+            const turn = buildLessonTurn(nextProgram, targetCourse, lessonIndex)
             const nextTurns = [turn]
             const nextState = deriveState(nextTurns)
             window.history.replaceState(null, "", `/?session=${session.id}`)
@@ -468,7 +497,7 @@ export function LearningChat() {
             setSources(loadedSources)
             setReady(true)
             persist(session.id, nextTurns, nextState, existingEvidence, { flow: null, resumeDone: true })
-            maybePrefetchForLesson(targetCourse.id, 0)
+            maybePrefetchForLesson(targetCourse.id, lessonIndex)
             return
           }
         }
@@ -2571,6 +2600,10 @@ export function LearningChat() {
             : check.open && check.stage === "reasoning"
               ? "Explain your reasoning..."
               : "What do you want to learn?"
+
+  if (officeReview) {
+    return <OfficeHoursReviewCard review={officeReview} />
+  }
 
   return (
     <>

@@ -234,6 +234,7 @@ describe("personal learning record", () => {
     })
     expect(record.programs).toHaveLength(1)
     expect(record.programs[0]).toMatchObject({
+      title: "Electrical Engineering",
       subject: "electrical engineering",
       targetLevel: "advanced",
       why: "Build real circuits",

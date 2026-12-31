@@ -25,8 +25,9 @@ import {
 } from "@/lib/record"
 import { ensureProgramDepartments } from "@/lib/program"
 import { writeCourseWith } from "@/lib/course"
+import { AdvisorPanel } from "@/components/advisor"
 
-type MyLearningTab = "courses" | "record"
+type MyLearningTab = "courses" | "record" | "advisor"
 
 function RecordPrintLayout({ model }: { model: RecordExportModel }) {
   return (
@@ -183,6 +184,20 @@ export function MyLearningDashboard() {
             >
               Record
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "advisor"}
+              data-testid="tab-advisor"
+              onClick={() => setTab("advisor")}
+              className={`min-h-[42px] px-4 text-[14px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream ${
+                tab === "advisor"
+                  ? "-mb-px border-b-2 border-cream font-medium text-cream"
+                  : "text-stone hover:text-cream"
+              }`}
+            >
+              Advisor
+            </button>
           </div>
 
           {!loaded ? (
@@ -241,26 +256,30 @@ export function MyLearningDashboard() {
                                       {course.title}
                                     </p>
                                   )}
-                                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-stone">
-                                    <span className="capitalize">{course.level}</span>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="tabular">
-                                      {course.lessonCount}{" "}
-                                      {course.lessonCount === 1 ? "lesson" : "lessons"}
-                                    </span>
-                                    <span aria-hidden="true">·</span>
-                                    <span
-                                      className={
-                                        course.status === "ready"
-                                          ? "text-cream-muted"
-                                          : course.status === "thin"
-                                            ? "text-[#e08a7a]"
-                                            : "text-stone"
-                                      }
-                                    >
-                                      {course.statusLabel}
-                                    </span>
-                                  </p>
+                                  {course.status === "not_written" ? (
+                                    <p className="mt-1 text-[13px] text-stone">Not written yet</p>
+                                  ) : (
+                                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-stone">
+                                      <span className="capitalize">{course.level}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="tabular">
+                                        {course.lessonCount}{" "}
+                                        {course.lessonCount === 1 ? "lesson" : "lessons"}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span
+                                        className={
+                                          course.status === "ready"
+                                            ? "text-cream-muted"
+                                            : course.status === "thin"
+                                              ? "text-[#e08a7a]"
+                                              : "text-stone"
+                                        }
+                                      >
+                                        {course.statusLabel}
+                                      </span>
+                                    </p>
+                                  )}
                                   {line && (
                                     <p
                                       role="status"
@@ -271,16 +290,26 @@ export function MyLearningDashboard() {
                                     </p>
                                   )}
                                 </div>
-                                {course.status !== "ready" && (
-                                  <button
-                                    type="button"
-                                    className="btn-secondary min-h-[36px] shrink-0 self-start px-3.5 text-[13px] sm:self-auto"
-                                    disabled={busy}
-                                    onClick={() => void handleWriteCourse(course.sessionId, course.courseId)}
-                                    data-testid={`catalog-write-${course.sessionId}-${course.courseId}`}
+                                {course.status === "ready" && course.openHref ? (
+                                  <Link
+                                    href={course.openHref}
+                                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1 self-start px-2 text-[13px] text-stone underline-offset-4 transition-colors hover:text-cream hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream sm:self-auto"
+                                    data-testid={`catalog-open-${course.sessionId}-${course.courseId}`}
                                   >
-                                    {course.status === "thin" ? "Ask for more depth" : "Write this course"}
-                                  </button>
+                                    Open <span aria-hidden="true">›</span>
+                                  </Link>
+                                ) : (
+                                  course.status !== "ready" && (
+                                    <button
+                                      type="button"
+                                      className="btn-secondary min-h-[36px] shrink-0 self-start px-3.5 text-[13px] sm:self-auto"
+                                      disabled={busy}
+                                      onClick={() => void handleWriteCourse(course.sessionId, course.courseId)}
+                                      data-testid={`catalog-write-${course.sessionId}-${course.courseId}`}
+                                    >
+                                      {course.status === "thin" ? "Ask for more depth" : "Write this course"}
+                                    </button>
+                                  )
                                 )}
                               </li>
                             )
@@ -409,7 +438,7 @@ export function MyLearningDashboard() {
                 )}
               </div>
             )
-          ) : (
+          ) : tab === "record" ? (
             <div className="space-y-5" data-testid="record-panel">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
                 <p
@@ -532,6 +561,8 @@ export function MyLearningDashboard() {
                 </>
               )}
             </div>
+          ) : (
+            <AdvisorPanel sessions={sessions} record={record} onChanged={refresh} />
           )}
         </PageShell>
       </div>
