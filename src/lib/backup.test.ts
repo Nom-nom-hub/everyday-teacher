@@ -39,7 +39,7 @@ function makeSession(overrides: Partial<LearningSession> = {}): LearningSession 
   }
 }
 
-function fullSession(): LearningSession {
+function fullSession(overrides: Partial<LearningSession> = {}): LearningSession {
   return makeSession({
     id: 's1',
     title: 'Budgeting',
@@ -71,6 +71,7 @@ function fullSession(): LearningSession {
     sources: [{ id: 'src1', name: 'notes.txt', text: 'Rent is $1200.', addedAt: 150 }],
     mastered: false,
     resumeDone: true,
+    ...overrides,
   })
 }
 
@@ -207,5 +208,33 @@ describe('learning backup', () => {
       expect(JSON.stringify(loadSessions())).toBe(beforeSessions)
       expect(JSON.stringify(loadReviewState())).toBe(beforeReview)
     }
+  })
+
+  it('keeps milestone mastery dates and defense records in backups', () => {
+    const session = fullSession({
+      mastered: true,
+      masteredAt: 5000,
+      defenses: [
+        {
+          text: 'A budget is a plan for money in and out.',
+          outcome: 'Solid',
+          note: 'Clear and complete.',
+          passed: true,
+          date: 5000,
+          weakestNodeTitles: [],
+        },
+      ],
+    })
+    const parsed = parseBackup(serializeBackup(buildBackup([session], {}, 5000)))
+    if (!parsed.ok) throw new Error('backup should parse')
+    const restored = parsed.backup.sessions[0]
+    expect(restored.mastered).toBe(true)
+    expect(restored.masteredAt).toBe(5000)
+    expect(restored.defenses?.[0]).toMatchObject({
+      text: 'A budget is a plan for money in and out.',
+      outcome: 'Solid',
+      passed: true,
+      date: 5000,
+    })
   })
 })

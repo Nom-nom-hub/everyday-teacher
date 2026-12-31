@@ -8,6 +8,23 @@ import { MasteryPathList, MasteryPathPanel, NODE_BAR_COLORS } from "@/components
 import { ResultCard } from "@/components/result-card"
 import { splitTeacherReply } from "@/lib/learning-meta"
 import {
+  addTeachBackQuestion,
+  answerTeachBackQuestion,
+  applyMilestoneOutcome,
+  applyTeachBackVerdict,
+  canTeachBackNode,
+  currentMilestoneTask,
+  currentTeachBackQuestion,
+  finishTeachBackState,
+  milestoneAvailable,
+  normalizeMilestoneTasks,
+  recordMilestoneAnswer,
+  recordMilestoneDefense,
+  startMilestoneState,
+  startTeachBackState,
+  teachBackNeedsMoreQuestions,
+} from "@/lib/milestone"
+import {
   CONFIDENCES,
   appendEvidence,
   attachEvidenceResult,
@@ -26,6 +43,7 @@ import {
   type Confidence,
   type EvidenceRecord,
   type LessonState,
+  type MasteryNode,
   type NextMoveId,
 } from "@/lib/mastery"
 import {
@@ -51,8 +69,11 @@ import {
   newSessionId,
   saveSession,
   type ChatTurn,
+  type DefenseRecord,
   type LearningFlow,
   type LearningSession,
+  type MilestoneState,
+  type TeachBackState,
 } from "@/lib/sessions"
 
 const SUGGESTIONS = [
@@ -83,11 +104,41 @@ interface RevisionCasePayload {
   kind: "return" | "revision"
 }
 
+interface MilestoneNodePayload {
+  index: number
+  title: string
+}
+
+interface MilestoneDefensePayload {
+  topicTitle: string
+  nodes: MilestoneNodePayload[]
+  tasks: { nodeTitle: string; task: string; answer: string }[]
+  defense: string
+}
+
+interface TeachBackStartPayload {
+  nodeIndex: number
+  nodeTitle: string
+}
+
+interface TeachBackAnswerPayload {
+  nodeIndex: number
+  nodeTitle: string
+  questionNumber: number
+  question: string
+  answer: string
+  more: boolean
+}
+
 interface RequestOptions {
   resume?: boolean
   checkResult?: CheckResultPayload
   nextMove?: NextMoveId
   revisionCase?: RevisionCasePayload
+  milestonePrep?: { nodes: MilestoneNodePayload[] }
+  milestoneDefense?: MilestoneDefensePayload
+  teachBackStart?: TeachBackStartPayload
+  teachBackAnswer?: TeachBackAnswerPayload
 }
 
 const RESULT_LINE =
@@ -113,6 +164,12 @@ export function LearningChat() {
   const [flow, setFlow] = useState<LearningFlow | null>(null)
   const [returnDueAt, setReturnDueAt] = useState<number | null>(null)
   const [sources, setSources] = useState<SourceDoc[]>([])
+  const [masteredAt, setMasteredAt] = useState<number | null>(null)
+  const [defenses, setDefenses] = useState<DefenseRecord[]>([])
+  const [milestone, setMilestone] = useState<MilestoneState | null>(null)
+  const [teachBack, setTeachBack] = useState<TeachBackState | null>(null)
+  const [startMilestoneRequested, setStartMilestoneRequested] = useState(false)
+  const milestoneAutoStartedRef = useRef(false)
   const [showSourceDialog, setShowSourceDialog] = useState(false)
   const [sourceName, setSourceName] = useState("")
   const [sourceText, setSourceText] = useState("")
@@ -193,6 +250,10 @@ export function LearningChat() {
           setEvidence(session.evidence)
           setFlow(nextFlow)
           setReturnDueAt(session.returnDueAt ?? null)
+          setMasteredAt(session.masteredAt ?? null)
+          setDefenses(session.defenses ?? [])
+          setMilestone(session.milestone ?? null)
+          setTeachBack(session.teachBack ?? null)
           const loadedSources = session.sources ?? []
           sourcesRef.current = loadedSources
           setSources(loadedSources)
@@ -257,12 +318,15 @@ export function LearningChat() {
         const shouldResume =
           wantsContinue &&
           !savedFlow &&
+          !session.milestone &&
+          !session.teachBack &&
           loadedTurns.length > 0 &&
           !session.mastered &&
           !session.resumeDone &&
           resumedForSessionRef.current !== session.id
 
-        if (wantsContinue || reviseParam !== null) {
+        const wantsMilestone = params.get("milestone") === "1"
+        if (wantsContinue || reviseParam !== null || wantsMilestone) {
           window.history.replaceState(null, "", cleanUrl)
         }
 
@@ -272,6 +336,14 @@ export function LearningChat() {
         setEvidence(session.evidence)
         setFlow(savedFlow)
         setReturnDueAt(session.returnDueAt ?? null)
+        setMasteredAt(session.masteredAt ?? null)
+        setDefenses(session.defenses ?? [])
+        setMilestone(session.milestone ?? null)
+        setTeachBack(session.teachBack ?? null)
+        if (wantsMilestone && !savedFlow && !session.milestone) {
+          milestoneAutoStartedRef.current = false
+          setStartMilestoneRequested(true)
+        }
         const loadedSources = session.sources ?? []
         sourcesRef.current = loadedSources
         setSources(loadedSources)
@@ -328,6 +400,10 @@ export function LearningChat() {
         flow?: LearningFlow | null
         returnDueAt?: number | null
         sources?: SourceDoc[]
+        masteredAt?: number | null
+        defenses?: DefenseRecord[]
+        milestone?: MilestoneState | null
+        teachBack?: TeachBackState | null
       } = {}
     ): string => {
       const existing = id ? getSession(id) : null
@@ -353,6 +429,11 @@ export function LearningChat() {
             : existing?.returnDueAt ?? null,
         flow: overrides.flow !== undefined ? overrides.flow : existing?.flow ?? null,
         sources: overrides.sources !== undefined ? overrides.sources : existing?.sources ?? [],
+        masteredAt:
+          overrides.masteredAt !== undefined ? overrides.masteredAt : existing?.masteredAt ?? null,
+        defenses: overrides.defenses !== undefined ? overrides.defenses : existing?.defenses ?? [],
+        milestone: overrides.milestone !== undefined ? overrides.milestone : existing?.milestone ?? null,
+        teachBack: overrides.teachBack !== undefined ? overrides.teachBack : existing?.teachBack ?? null,
       }
       saveSession(session)
       return idToUse
@@ -362,6 +443,8 @@ export function LearningChat() {
 
   const startNewChat = () => {
     resumedForSessionRef.current = null
+    milestoneAutoStartedRef.current = false
+    setStartMilestoneRequested(false)
     setSessionId(null)
     setTurns([])
     setLessonState(emptyLessonState())
@@ -370,6 +453,10 @@ export function LearningChat() {
     setError(null)
     setFlow(null)
     setReturnDueAt(null)
+    setMasteredAt(null)
+    setDefenses([])
+    setMilestone(null)
+    setTeachBack(null)
     sourcesRef.current = []
     setSources([])
     setShowSourceDialog(false)
@@ -493,7 +580,17 @@ export function LearningChat() {
         checkResult: options.checkResult,
         nextMove: options.nextMove,
         revisionCase: options.revisionCase,
-        sources: buildSourcesPayload(sourcesRef.current),
+        milestonePrep: options.milestonePrep,
+        milestoneDefense: options.milestoneDefense,
+        teachBackStart: options.teachBackStart,
+        teachBackAnswer: options.teachBackAnswer,
+        sources:
+          options.milestonePrep ||
+          options.milestoneDefense ||
+          options.teachBackStart ||
+          options.teachBackAnswer
+            ? []
+            : buildSourcesPayload(sourcesRef.current),
         mastery: buildMasteryPayload(stateForRequest),
         aiConfig: loadAIConfig(),
         profile: loadLearnerProfile(),
@@ -695,12 +792,268 @@ export function LearningChat() {
     }
   }
 
+  const beginMilestone = async () => {
+    if (isLoading || milestone || teachBack || flow) return
+    if (!milestoneAvailable({ nodes: lessonState.nodes, mastered: lessonState.mastered })) return
+    setError(null)
+    setIsLoading(true)
+    setLoadingLabel("Preparing your milestone…")
+    try {
+      const raw = await requestReply(turns, lessonState, {
+        milestonePrep: {
+          nodes: lessonState.nodes.map((node, index) => ({ index, title: node.title })),
+        },
+      })
+      const { meta } = splitTeacherReply(raw)
+      const tasks = normalizeMilestoneTasks(meta.milestoneTasks, lessonState.nodes)
+      if (tasks.length === 0) throw new Error("No milestone tasks")
+      const next = startMilestoneState(tasks, Date.now())
+      setMilestone(next)
+      setInput("")
+      persist(sessionId, turns, lessonState, evidence, { milestone: next })
+    } catch (err: any) {
+      setError(describeError(err))
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const submitMilestoneInput = async (text: string) => {
+    if (!milestone || isLoading) return
+    if (milestone.stage === "tasks") {
+      const next = recordMilestoneAnswer(milestone, text)
+      setMilestone(next)
+      setInput("")
+      persist(sessionId, turns, lessonState, evidence, { milestone: next })
+      return
+    }
+
+    setError(null)
+    setIsLoading(true)
+    setLoadingLabel("Reading your defense…")
+    try {
+      const raw = await requestReply(turns, lessonState, {
+        milestoneDefense: {
+          topicTitle: turns.find((turn) => turn.role === "user")
+            ? makeSessionTitle(turns.find((turn) => turn.role === "user")!.content)
+            : "This topic",
+          nodes: lessonState.nodes.map((node, index) => ({ index, title: node.title })),
+          tasks: milestone.tasks.map((task, index) => ({
+            nodeTitle: task.nodeTitle,
+            task: task.task,
+            answer: milestone.answers[index] ?? "",
+          })),
+          defense: text,
+        },
+      })
+      const { text: visibleText, meta } = splitTeacherReply(raw)
+      if (!isResultWord(meta.resultWord)) throw new Error("No milestone outcome")
+      const now = Date.now()
+      const note = stripResultHeadline(visibleText)
+      const result = applyMilestoneOutcome({
+        nodes: lessonState.nodes,
+        defenseText: text,
+        outcome: meta.resultWord,
+        note,
+        weakestIndices: meta.weakestNodes,
+        now,
+      })
+      const nextState: LessonState = {
+        ...lessonState,
+        nodes: result.nodes,
+        mastered: result.mastered,
+        phase: "teach",
+        checkNode: null,
+        resultWord: null,
+        nextMoves: [],
+        recommendedMove: null,
+        recommendedReason: "",
+      }
+      const nextDefenses = [...defenses, result.defense]
+      const weakestLine =
+        !result.defense.passed && result.weakestNodeTitles.length > 0
+          ? `\n\nBack to shaky: ${result.weakestNodeTitles.join(", ")}.`
+          : ""
+      const nextTurns: ChatTurn[] = [
+        ...turns,
+        { role: "user", content: text },
+        {
+          role: "assistant",
+          content: `${visibleText.trim()}${weakestLine}`,
+          meta: { phase: "teach", flow: "milestone" },
+        },
+      ]
+      const dueAt = nextReturnDueAt(now)
+      setTurns(nextTurns)
+      setLessonState(nextState)
+      setDefenses(nextDefenses)
+      setMasteredAt(result.masteredAt)
+      setMilestone(null)
+      setReturnDueAt(dueAt)
+      setInput("")
+      persist(sessionId, nextTurns, nextState, evidence, {
+        defenses: nextDefenses,
+        masteredAt: result.masteredAt,
+        milestone: null,
+        returnDueAt: dueAt,
+      })
+    } catch (err: any) {
+      setError(describeError(err))
+      setInput(text)
+      persist(sessionId, turns, lessonState, evidence, { milestone })
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const startTeachBack = async (node: MasteryNode) => {
+    if (isLoading || milestone || teachBack || flow || getCheckProgress(turns).open) return
+    if (!canTeachBackNode(node)) return
+    const nodeIndex = lessonState.nodes.findIndex((item) => item.id === node.id)
+    if (nodeIndex < 0) return
+    setError(null)
+    setIsLoading(true)
+    setLoadingLabel("The beginner is thinking…")
+    const initial = startTeachBackState(node, Date.now())
+    try {
+      const raw = await requestReply(turns, lessonState, {
+        teachBackStart: { nodeIndex, nodeTitle: node.title },
+      })
+      const { text } = splitTeacherReply(raw)
+      const question = text.trim().replace(/^["“]+|["”]+$/g, "").trim()
+      if (!question) throw new Error("No teach-back question")
+      const next = addTeachBackQuestion(initial, question)
+      const nextTurns: ChatTurn[] = [
+        ...turns,
+        { role: "assistant", content: question, meta: { phase: "teach", flow: "teach_back" } },
+      ]
+      setTurns(nextTurns)
+      setTeachBack(next)
+      setInput("")
+      persist(sessionId, nextTurns, lessonState, evidence, { teachBack: next })
+    } catch (err: any) {
+      setError(describeError(err))
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const submitTeachBackAnswer = async (text: string) => {
+    if (!teachBack || teachBack.stage !== "asking" || isLoading) return
+    const nodeIndex = lessonState.nodes.findIndex((node) => node.id === teachBack.nodeId)
+    if (nodeIndex < 0) {
+      setTeachBack(null)
+      return
+    }
+    const question = currentTeachBackQuestion(teachBack) ?? ""
+    const answered = answerTeachBackQuestion(teachBack, text)
+    const more = teachBackNeedsMoreQuestions(teachBack)
+    const userTurn: ChatTurn = { role: "user", content: text }
+    const history: ChatTurn[] = [...turns, userTurn]
+    setError(null)
+    setTurns(history)
+    setInput("")
+    setIsLoading(true)
+    setLoadingLabel(more ? "The beginner is thinking…" : "Writing the honest note…")
+    try {
+      const raw = await requestReply(history, lessonState, {
+        teachBackAnswer: {
+          nodeIndex,
+          nodeTitle: teachBack.nodeTitle,
+          questionNumber: teachBack.questionCount,
+          question,
+          answer: text,
+          more,
+        },
+      })
+      const { text: replyText, meta } = splitTeacherReply(raw)
+      const clean = replyText.trim()
+      if (!clean) throw new Error("Empty teach-back reply")
+      if (more) {
+        const next = addTeachBackQuestion(answered, clean)
+        const nextTurns: ChatTurn[] = [
+          ...history,
+          { role: "assistant", content: clean, meta: { phase: "teach", flow: "teach_back" } },
+        ]
+        setTurns(nextTurns)
+        setTeachBack(next)
+        persist(sessionId, nextTurns, lessonState, evidence, { teachBack: next })
+      } else {
+        const clear = meta.teachBackClear === true
+        const now = Date.now()
+        const nextNodes = applyTeachBackVerdict(lessonState.nodes, teachBack.nodeId, clear)
+        finishTeachBackState(answered, clean, clear, now)
+        let nextState = lessonState
+        let nextMasteredAt = masteredAt
+        if (!clear) {
+          nextState = {
+            ...lessonState,
+            nodes: nextNodes,
+            mastered: false,
+            phase: "teach",
+            checkNode: null,
+            resultWord: null,
+            nextMoves: [],
+            recommendedMove: null,
+            recommendedReason: "",
+          }
+          nextMasteredAt = null
+        }
+        const weakLine = clear ? "" : `\n\nBack to shaky: ${teachBack.nodeTitle}.`
+        const nextTurns: ChatTurn[] = [
+          ...history,
+          {
+            role: "assistant",
+            content: `${clean}${weakLine}`,
+            meta: { phase: "teach", flow: "teach_back" },
+          },
+        ]
+        setTurns(nextTurns)
+        setLessonState(nextState)
+        setMasteredAt(nextMasteredAt)
+        setTeachBack(null)
+        persist(sessionId, nextTurns, nextState, evidence, {
+          teachBack: null,
+          masteredAt: nextMasteredAt,
+        })
+      }
+    } catch (err: any) {
+      setError(describeError(err))
+      setTurns(turns)
+      setTeachBack(teachBack)
+      setInput(text)
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!ready || !startMilestoneRequested || isLoading || milestone || teachBack) return
+    if (!milestoneAvailable({ nodes: lessonState.nodes, mastered: lessonState.mastered })) {
+      setStartMilestoneRequested(false)
+      return
+    }
+    if (milestoneAutoStartedRef.current) return
+    milestoneAutoStartedRef.current = true
+    setStartMilestoneRequested(false)
+    void beginMilestone()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, startMilestoneRequested, isLoading, milestone, teachBack, lessonState])
+
   const send = async (
     rawText: string,
     options: { visibleText?: string; nextMove?: NextMoveId } = {}
   ) => {
     const text = rawText.trim()
     if (!text || isLoading) return
+    if (milestone) {
+      await submitMilestoneInput(text)
+      return
+    }
+    if (teachBack) {
+      await submitTeachBackAnswer(text)
+      return
+    }
     if (flow && flow.stage === "explain") {
       await submitFlowExplanation(text)
       return
@@ -890,6 +1243,8 @@ export function LearningChat() {
   const check = getCheckProgress(turns)
   const composerLocked = check.open && check.stage === "confidence"
   const flowExplain = Boolean(flow && flow.stage === "explain")
+  const milestoneReady = milestoneAvailable({ nodes: lessonState.nodes, mastered: lessonState.mastered })
+  const activeMilestoneTask = milestone ? currentMilestoneTask(milestone) : null
   const nextMoveOptions = getNextMoveOptions(lessonState)
   const hasConversation = turns.length > 0
   const hasNodes = lessonState.nodes.length > 0
@@ -900,7 +1255,7 @@ export function LearningChat() {
 
   // The latest result reply renders as an evidence card instead of a bubble.
   let resultTurnIndex = -1
-  if (lessonState.phase === "result" && lessonState.resultWord) {
+  if (!milestone && !teachBack && lessonState.phase === "result" && lessonState.resultWord) {
     for (let i = turns.length - 1; i >= 0; i--) {
       if (turns[i].role === "assistant" && turns[i].meta?.phase === "result") {
         resultTurnIndex = i
@@ -924,17 +1279,23 @@ export function LearningChat() {
     }
   }
 
-  const composerPlaceholder = flow && flow.stage === "explain"
-    ? flow.kind === "return"
-      ? "Type what you would change, and why..."
-      : "Explain it in your own words..."
-    : composerLocked
-      ? "Pick your confidence above."
-      : check.open && check.stage === "answer"
-        ? "Write your answer..."
-        : check.open && check.stage === "reasoning"
-          ? "Explain your reasoning..."
-          : "Tell the teacher what you want to learn..."
+  const composerPlaceholder = milestone
+    ? milestone.stage === "tasks"
+      ? "Write your answer..."
+      : "Write your defense in your own words..."
+    : teachBack
+      ? "Answer the beginner's question..."
+      : flow && flow.stage === "explain"
+        ? flow.kind === "return"
+          ? "Type what you would change, and why..."
+          : "Explain it in your own words..."
+        : composerLocked
+          ? "Pick your confidence above."
+          : check.open && check.stage === "answer"
+            ? "Write your answer..."
+            : check.open && check.stage === "reasoning"
+              ? "Explain your reasoning..."
+              : "Tell the teacher what you want to learn..."
 
   return (
     <>
@@ -1071,7 +1432,11 @@ export function LearningChat() {
                         ? "Spaced return"
                         : turn.meta?.flow === "revision"
                           ? "Revision"
-                          : "Teacher"}
+                          : turn.meta?.flow === "teach_back"
+                            ? "Teach it back"
+                            : turn.meta?.flow === "milestone"
+                              ? "Milestone result"
+                              : "Teacher"}
                     </span>
                     <div className="flex items-center gap-1 opacity-100 transition-opacity focus-within:opacity-100 md:opacity-0 md:group-hover:opacity-100">
                       <button
@@ -1081,7 +1446,7 @@ export function LearningChat() {
                       >
                         {copiedIndex === index ? "Copied" : "Copy"}
                       </button>
-                      {isLast && !isLoading && !flow && (
+                      {isLast && !isLoading && !flow && !milestone && !teachBack && (
                         <button
                           type="button"
                           onClick={regenerate}
@@ -1107,7 +1472,7 @@ export function LearningChat() {
             )}
 
             {/* Practice task lives in the notes flow, not in the composer area */}
-            {lessonState.task && (
+            {lessonState.task && !milestone && !teachBack && (
               <div className="panel-soft p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="eyebrow">Practice task</span>
@@ -1134,6 +1499,82 @@ export function LearningChat() {
                   </button>
                 </div>
               </div>
+            )}
+
+            {milestoneReady && !milestone && !teachBack && !flow && !check.open && (
+              <section
+                aria-label="Ready for your milestone"
+                className="panel-soft border border-cream/40 p-4 md:p-5"
+              >
+                <p className="eyebrow">Milestone</p>
+                <h2 className="mt-1.5 text-[18px] font-medium leading-snug text-cream">
+                  Ready for your milestone
+                </h2>
+                <p className="mt-2 text-[14px] leading-[1.55] text-cream-muted">
+                  Every node is mastered. Your milestone has three short tasks, then a defense in your
+                  own words.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void beginMilestone()}
+                  disabled={isLoading}
+                  className="btn-primary mt-4"
+                >
+                  Start milestone
+                </button>
+              </section>
+            )}
+
+            {milestone && (
+              <section
+                aria-label="Milestone"
+                className="panel-soft border border-cream/40 p-4 md:p-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="eyebrow">Milestone</p>
+                  <span className="tabular text-[12px] text-stone">
+                    {milestone.stage === "tasks"
+                      ? `Task ${Math.min(milestone.answers.length + 1, milestone.tasks.length)} of ${milestone.tasks.length}`
+                      : "Defense"}
+                  </span>
+                </div>
+                {milestone.stage === "tasks" && activeMilestoneTask && (
+                  <>
+                    <p className="mt-2 text-[16px] leading-[1.55] text-cream">
+                      {activeMilestoneTask.task}
+                    </p>
+                    <p className="mt-3 text-[13px] leading-[1.5] text-stone">
+                      Answer in the chat below. No hints.
+                    </p>
+                  </>
+                )}
+                {milestone.stage === "defense" && (
+                  <>
+                    <h2 className="mt-1.5 text-[18px] font-medium leading-snug text-cream">
+                      Defend the whole idea
+                    </h2>
+                    <p className="mt-2 text-[14px] leading-[1.55] text-cream-muted">
+                      Explain this topic in your own words as if teaching someone who knows nothing.
+                      Use plain language. No source and no example are given.
+                    </p>
+                    <p className="mt-3 text-[13px] leading-[1.5] text-stone">
+                      Type your defense in the chat below.
+                    </p>
+                  </>
+                )}
+              </section>
+            )}
+
+            {lessonState.mastered && masteredAt && !milestone && !teachBack && (
+              <section
+                aria-label="Topic mastered"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[16px] border border-cream/40 bg-night-2 px-4 py-3"
+              >
+                <span className="text-[14px] font-medium text-cream">Topic mastered</span>
+                <span className="tabular text-[13px] text-stone">
+                  {new Date(masteredAt).toLocaleDateString()}
+                </span>
+              </section>
             )}
           </div>
 
@@ -1218,7 +1659,14 @@ export function LearningChat() {
           )}
 
           {/* Quick actions */}
-          {hasConversation && !check.open && !flow && lessonState.phase !== "result" && (
+          {hasConversation &&
+            !check.open &&
+            !flow &&
+            !milestone &&
+            !teachBack &&
+            !milestoneReady &&
+            !lessonState.mastered &&
+            lessonState.phase !== "result" && (
             <div className="flex flex-wrap gap-2 border-t border-line px-4 py-2.5 md:px-6">
               {QUICK_ACTIONS.map((action) => (
                 <button
@@ -1245,6 +1693,7 @@ export function LearningChat() {
             onDrop={onSourceDrop}
             className="border-t border-line px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))] md:px-6 md:py-4"
           >
+            {!milestone && !teachBack && (
             <div className="mb-2.5 flex flex-wrap items-center gap-2">
               {sources.map((source) => (
                 <span
@@ -1281,6 +1730,7 @@ export function LearningChat() {
                 </span>
               )}
             </div>
+            )}
             {sourceError && !showSourceDialog && (
               <p role="alert" className="mb-2 text-[12px] leading-[1.5] text-[#e08a7a]">
                 {sourceError}
@@ -1322,6 +1772,11 @@ export function LearningChat() {
             nodes={lessonState.nodes}
             currentIndex={currentIndex}
             mastered={lessonState.mastered}
+            masteredAt={masteredAt}
+            onTeachBack={(node) => void startTeachBack(node)}
+            teachBackDisabled={
+              isLoading || Boolean(flow) || Boolean(milestone) || Boolean(teachBack) || check.open
+            }
           />
         </aside>
       </div>
@@ -1372,11 +1827,22 @@ export function LearningChat() {
               ))}
             </div>
             <div className="mt-4 border-t border-line pt-3">
-              <MasteryPathList nodes={lessonState.nodes} currentIndex={currentIndex} />
+              <MasteryPathList
+                nodes={lessonState.nodes}
+                currentIndex={currentIndex}
+                onTeachBack={(node) => {
+                  setMapOpen(false)
+                  void startTeachBack(node)
+                }}
+                teachBackDisabled={
+                  isLoading || Boolean(flow) || Boolean(milestone) || Boolean(teachBack) || check.open
+                }
+              />
             </div>
             {lessonState.mastered && solid === lessonState.nodes.length && (
               <p className="mt-4 rounded-full bg-cream px-3 py-1.5 text-center text-[12px] font-medium text-night">
                 Topic mastered
+                {masteredAt ? ` · ${new Date(masteredAt).toLocaleDateString()}` : ""}
               </p>
             )}
           </div>

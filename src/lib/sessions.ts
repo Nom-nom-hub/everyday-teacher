@@ -9,6 +9,7 @@ import {
   isResultWord,
   type EvidenceRecord,
   type MasteryNode,
+  type ResultWord,
   type TeacherMeta,
 } from "./mastery"
 import { nextReturnDueAt } from "./revision"
@@ -44,6 +45,46 @@ export interface LearningFlow {
   startedAt: number
 }
 
+export interface MilestoneTask {
+  nodeId: string
+  nodeTitle: string
+  task: string
+}
+
+export interface MilestoneState {
+  stage: "tasks" | "defense"
+  tasks: MilestoneTask[]
+  answers: string[]
+  defense?: string
+  startedAt: number
+}
+
+export interface DefenseRecord {
+  text: string
+  outcome: ResultWord
+  note: string
+  passed: boolean
+  date: number
+  weakestNodeTitles: string[]
+}
+
+export interface TeachBackQuestion {
+  question: string
+  answer: string
+}
+
+export interface TeachBackState {
+  nodeId: string
+  nodeTitle: string
+  stage: "asking" | "note"
+  questionCount: number
+  questions: TeachBackQuestion[]
+  startedAt: number
+  verdict?: "clear" | "weak"
+  note?: string
+  completedAt?: number
+}
+
 export interface LearningSession {
   id: string
   title: string
@@ -63,6 +104,14 @@ export interface LearningSession {
   flow?: LearningFlow | null
   // Learner's own sources for this topic, kept in this browser.
   sources?: SourceDoc[]
+  // Date the milestone defense passed. Null until a pass.
+  masteredAt?: number | null
+  // Every milestone defense attempt, kept so Progress can show it.
+  defenses?: DefenseRecord[]
+  // An in-progress milestone session (three tasks, then the defense).
+  milestone?: MilestoneState | null
+  // An in-progress teach-back on a mastered node.
+  teachBack?: TeachBackState | null
 }
 
 // Topic title from the first learner message. Cut at a word boundary so a
@@ -173,6 +222,99 @@ function normalizeFlow(input: any): LearningFlow | null {
   return flow
 }
 
+export function normalizeDefenses(input: any): DefenseRecord[] {
+  if (!Array.isArray(input)) return []
+  const list: DefenseRecord[] = []
+  for (const item of input) {
+    if (!item || typeof item !== "object") continue
+    if (typeof item.text !== "string" || typeof item.note !== "string") continue
+    if (!isResultWord(item.outcome)) continue
+    const date = typeof item.date === "number" && Number.isFinite(item.date) ? item.date : Date.now()
+    list.push({
+      text: item.text,
+      outcome: item.outcome,
+      note: item.note,
+      passed: Boolean(item.passed),
+      date,
+      weakestNodeTitles: Array.isArray(item.weakestNodeTitles)
+        ? item.weakestNodeTitles.filter((title: any) => typeof title === "string")
+        : [],
+    })
+  }
+  return list
+}
+
+function normalizeMilestone(input: any): MilestoneState | null {
+  if (!input || typeof input !== "object") return null
+  if (input.stage !== "tasks" && input.stage !== "defense") return null
+  if (!Array.isArray(input.tasks) || input.tasks.length === 0) return null
+  const tasks: MilestoneTask[] = []
+  for (const task of input.tasks) {
+    if (
+      !task ||
+      typeof task !== "object" ||
+      typeof task.nodeId !== "string" ||
+      typeof task.nodeTitle !== "string" ||
+      typeof task.task !== "string" ||
+      !task.task.trim()
+    ) {
+      return null
+    }
+    tasks.push({ nodeId: task.nodeId, nodeTitle: task.nodeTitle, task: task.task })
+  }
+  const answers = Array.isArray(input.answers)
+    ? input.answers.filter((answer: any) => typeof answer === "string").slice(0, tasks.length)
+    : []
+  const state: MilestoneState = {
+    stage: input.stage,
+    tasks,
+    answers,
+    startedAt:
+      typeof input.startedAt === "number" && Number.isFinite(input.startedAt)
+        ? input.startedAt
+        : Date.now(),
+  }
+  if (typeof input.defense === "string" && input.defense.trim()) state.defense = input.defense
+  return state
+}
+
+function normalizeTeachBack(input: any): TeachBackState | null {
+  if (!input || typeof input !== "object") return null
+  if (typeof input.nodeId !== "string" || !input.nodeId) return null
+  if (input.stage !== "asking" && input.stage !== "note") return null
+  const questions: TeachBackQuestion[] = []
+  if (Array.isArray(input.questions)) {
+    for (const item of input.questions.slice(0, 3)) {
+      if (!item || typeof item !== "object") continue
+      if (typeof item.question !== "string" || typeof item.answer !== "string") continue
+      questions.push({ question: item.question, answer: item.answer })
+    }
+  }
+  const state: TeachBackState = {
+    nodeId: input.nodeId,
+    nodeTitle: typeof input.nodeTitle === "string" ? input.nodeTitle : "",
+    stage: input.stage,
+    questionCount:
+      typeof input.questionCount === "number" &&
+      Number.isInteger(input.questionCount) &&
+      input.questionCount >= 0 &&
+      input.questionCount <= 3
+        ? input.questionCount
+        : questions.length,
+    questions,
+    startedAt:
+      typeof input.startedAt === "number" && Number.isFinite(input.startedAt)
+        ? input.startedAt
+        : Date.now(),
+  }
+  if (input.verdict === "clear" || input.verdict === "weak") state.verdict = input.verdict
+  if (typeof input.note === "string" && input.note.trim()) state.note = input.note
+  if (typeof input.completedAt === "number" && Number.isFinite(input.completedAt)) {
+    state.completedAt = input.completedAt
+  }
+  return state
+}
+
 export function normalizeSession(s: any): LearningSession | null {
   if (!s || typeof s.id !== "string" || typeof s.title !== "string" || !Array.isArray(s.messages)) {
     return null
@@ -219,6 +361,11 @@ export function normalizeSession(s: any): LearningSession | null {
     returnDueAt,
     flow: normalizeFlow(s.flow),
     sources: normalizeSources(s.sources),
+    masteredAt:
+      typeof s.masteredAt === "number" && Number.isFinite(s.masteredAt) ? s.masteredAt : null,
+    defenses: normalizeDefenses(s.defenses),
+    milestone: normalizeMilestone(s.milestone),
+    teachBack: normalizeTeachBack(s.teachBack),
   }
 }
 

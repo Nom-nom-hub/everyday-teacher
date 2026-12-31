@@ -5,6 +5,7 @@ import Link from "next/link"
 import { PageShell } from "@/components/ui/page-shell"
 import { NODE_BAR_COLORS } from "@/components/mastery-path"
 import { masteredCount, shakyCount } from "@/lib/mastery"
+import { milestoneAvailable, topicMasteredAt } from "@/lib/milestone"
 import { collectOpenItems, isReturnDue } from "@/lib/revision"
 import {
   deleteSession,
@@ -80,7 +81,9 @@ export function MyLearningDashboard() {
             const totalNodes = session.nodes.length
             const solid = masteredCount(session.nodes)
             const shaky = shakyCount(session.nodes)
-            const isMastered = session.mastered || (totalNodes > 0 && solid === totalNodes)
+            const isMastered = session.mastered
+            const masteredAt = topicMasteredAt(session)
+            const readyForMilestone = milestoneAvailable(session)
             const returnDue = isReturnDue(session)
             // Continue asks for the welcome-back recap once, or starts a due
             // spaced return. A plain open or reload never calls the teacher.
@@ -105,7 +108,11 @@ export function MyLearningDashboard() {
                           isMastered ? "bg-cream text-night" : "border border-line text-stone"
                         }`}
                       >
-                        {isMastered ? "Mastered" : "In progress"}
+                        {isMastered
+                          ? `Mastered${masteredAt ? ` · ${new Date(masteredAt).toLocaleDateString()}` : ""}`
+                          : readyForMilestone
+                            ? "Milestone ready"
+                            : "In progress"}
                       </span>
                       {returnDue && (
                         <span className="rounded-full border border-cream/40 px-2.5 py-1 text-[11px] font-medium text-cream">
@@ -158,7 +165,24 @@ export function MyLearningDashboard() {
                     </p>
                   </div>
 
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-stretch">
+                    {readyForMilestone && (
+                      <div className="w-full rounded-[16px] border border-cream/40 bg-night-2 px-4 py-3">
+                        <p className="text-[13px] font-medium leading-snug text-cream">
+                          Ready for your milestone
+                        </p>
+                        <p className="mt-1 text-[12px] leading-snug text-stone">
+                          All nodes are mastered. Three tasks, then a defense.
+                        </p>
+                        <Link
+                          href={`/?session=${session.id}&milestone=1`}
+                          className="btn-primary mt-2.5 min-h-[44px] px-4 text-[13px]"
+                        >
+                          {session.milestone ? "Continue milestone" : "Start milestone"}
+                        </Link>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
                     {confirmId === session.id ? (
                       <>
                         <span className="text-[13px] text-stone">Delete this topic?</span>
@@ -191,6 +215,7 @@ export function MyLearningDashboard() {
                         </Link>
                       </>
                     )}
+                    </div>
                   </div>
                 </div>
               </li>

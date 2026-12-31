@@ -127,6 +127,41 @@ function readMetaObject(parsed: unknown, meta: TeacherMeta): void {
 
   if (typeof obj.mastered === "boolean") meta.mastered = obj.mastered
 
+  if (Array.isArray(obj.milestoneTasks)) {
+    const tasks: { nodeIndex: number; task: string }[] = []
+    for (const item of obj.milestoneTasks) {
+      if (!item || typeof item !== "object") continue
+      const raw = item as Record<string, unknown>
+      if (
+        typeof raw.nodeIndex === "number" &&
+        Number.isInteger(raw.nodeIndex) &&
+        raw.nodeIndex >= 0 &&
+        typeof raw.task === "string" &&
+        raw.task.trim()
+      ) {
+        tasks.push({ nodeIndex: raw.nodeIndex, task: raw.task.trim().slice(0, 500) })
+      }
+    }
+    if (tasks.length > 0) meta.milestoneTasks = tasks
+  }
+
+  if (Array.isArray(obj.weakestNodes)) {
+    const weakest: number[] = []
+    for (const value of obj.weakestNodes) {
+      if (
+        typeof value === "number" &&
+        Number.isInteger(value) &&
+        value >= 0 &&
+        !weakest.includes(value)
+      ) {
+        weakest.push(value)
+      }
+    }
+    if (weakest.length > 0) meta.weakestNodes = weakest
+  }
+
+  if (typeof obj.teachBackClear === "boolean") meta.teachBackClear = obj.teachBackClear
+
   // Legacy fields
   if (Array.isArray(obj.completed)) {
     const completed = obj.completed.filter(

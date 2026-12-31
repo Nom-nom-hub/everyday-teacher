@@ -1,10 +1,12 @@
 // Plain counts and honest per-topic facts for the Progress page. Pure functions only.
 
 import { masteredCount, type MasteryNode } from "./mastery"
+import { milestoneAvailable, topicMasteredAt } from "./milestone"
 import { collectOpenItems, isOpenResultWord } from "./revision"
 import {
   cardKey,
   collectCards,
+  type DefenseRecord,
   type Flashcard,
   type LearningSession,
   type ReviewState,
@@ -20,6 +22,10 @@ export interface TopicProgress {
   lastSessionAt: number
   currentNodeTitle: string | null
   longestShakyNodeTitle: string | null
+  mastered: boolean
+  masteredAt: number | null
+  milestoneReady: boolean
+  defenses: DefenseRecord[]
 }
 
 export interface ProgressSummary {
@@ -90,6 +96,10 @@ export function buildProgress(
       lastSessionAt: session.updatedAt,
       currentNodeTitle: current ? current.title : null,
       longestShakyNodeTitle: longestShaky ? longestShaky.title : null,
+      mastered: session.mastered,
+      masteredAt: topicMasteredAt(session),
+      milestoneReady: milestoneAvailable(session),
+      defenses: session.defenses ?? [],
     }
   })
 

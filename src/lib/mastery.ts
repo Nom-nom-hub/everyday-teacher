@@ -69,8 +69,9 @@ export interface NodeUpdate {
 }
 
 export interface TeacherMeta {
-  // Local-only marker for prompts the app adds for a spaced return or revision.
-  flow?: "return" | "revision"
+  // Local-only marker for prompts the app adds for a spaced return, revision,
+  // milestone, or teach-back.
+  flow?: "return" | "revision" | "milestone" | "teach_back"
   milestones?: string[]
   nodes?: NodeUpdate[]
   phase?: Phase
@@ -79,6 +80,10 @@ export interface TeacherMeta {
   nextMoves?: NextMoveId[]
   recommendedMove?: NextMoveId
   recommendedReason?: string
+  // Milestone and teach-back flow fields.
+  milestoneTasks?: { nodeIndex: number; task: string }[]
+  weakestNodes?: number[]
+  teachBackClear?: boolean
   // Shared fields
   practiceTask?: string
   newCards?: Flashcard[]
@@ -235,13 +240,8 @@ export function mergeMeta(prev: LessonState, meta: TeacherMeta): LessonState {
     if (firstOpen >= 0 && next.nodes[firstOpen].state === "not_started") {
       next.nodes[firstOpen].state = "learning"
     }
-    if (next.nodes.every((n) => n.state === "mastered")) {
-      next.mastered = true
-    }
-  }
-
-  if (meta.mastered === true) {
-    next.mastered = true
+    // All nodes mastered readies the milestone. Only the app marks a topic
+    // mastered, after a milestone defense passes.
   }
 
   if (meta.practiceTask !== undefined) {
