@@ -48,6 +48,13 @@ function getClient(config: FreeAIRequestConfig = {}): OpenAI {
   return created
 }
 
+// Fast models still spend time on hidden reasoning tokens before any visible
+// text. Turn that off unless the learner picked the reasoning model.
+function reasoningControl(model: string): Record<string, unknown> {
+  if (/reasoning/i.test(model)) return {}
+  return { reasoning: { enabled: false }, reasoning_effort: 'none' }
+}
+
 export interface Exercise {
   id: number
   lessonId: number
@@ -91,6 +98,7 @@ export async function freeAIChatCompletion(
       temperature,
       max_tokens: options.maxTokens,
       stream: false,
+      ...reasoningControl(model),
     } as any)
 
     const completion = response as any
@@ -160,11 +168,21 @@ export async function* freeAIStreamChatCompletion(
       temperature,
       max_tokens: options.maxTokens,
       stream: true,
+      ...reasoningControl(model),
     } as any)
 
     for await (const chunk of stream as any) {
       const delta = chunk?.choices?.[0]?.delta?.content
-      if (typeof delta === 'string' && delta) yield delta
+      if (typeof delta === 'string' && delta) {
+        // Yield visible text at once. Never wait for reasoning to finish.
+        yield delta
+      } else if (Array.isArray(delta)) {
+        for (const part of delta) {
+          if (part && part.type === 'text' && typeof part.text === 'string' && part.text) {
+            yield part.text
+          }
+        }
+      }
     }
   } catch (error: any) {
     const rawMessage = error?.message || 'Unknown error'
@@ -207,7 +225,8 @@ Format as JSON: { score: number, feedback: string, passed: boolean, misconceptio
     { teachingMode, ...config }
   )
 
-  const content = response.choices[0]?.message.content
+  const rawContent = response.choices[0]?.message.content
+  const content = typeof rawContent === 'string' ? rawContent : ''
   if (!content) {
     throw new Error('No response from FreeAI')
   }
@@ -256,7 +275,8 @@ Format as JSON with:
     { teachingMode, ...config }
   )
 
-  const content = response.choices[0]?.message.content
+  const rawContent = response.choices[0]?.message.content
+  const content = typeof rawContent === 'string' ? rawContent : ''
   if (!content) {
     throw new Error('No response from FreeAI')
   }

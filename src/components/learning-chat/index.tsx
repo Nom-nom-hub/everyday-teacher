@@ -12,8 +12,17 @@ import { LessonDiagramView } from "@/components/lesson-diagram"
 import { LessonPathHeader } from "@/components/lesson-path"
 import { QuickCheckCard } from "@/components/quick-check"
 import { splitTeacherReply } from "@/lib/learning-meta"
+import { askBackCount, isFreeFormAsk, isVagueAnswer, nextAskBackAction } from "@/lib/chat-asks"
+import { buildTopicMemory } from "@/lib/memory"
+import {
+  imageMessageContent,
+  isImageFile,
+  readImageFile,
+  type ChatImage,
+} from "@/lib/images"
 import {
   latestCheckTask,
+  nextLessonNodeIndex,
   nextStuckAction,
   quickCheckPending,
   reteachCount,
@@ -22,7 +31,7 @@ import {
 import {
   SLOW_AFTER_MS,
   STAGE_LINES,
-  STILL_WORKING_LINE,
+  WAITING_LINES,
   readStreamLines,
   visibleStreamText,
 } from "@/lib/stream"
@@ -194,6 +203,15 @@ interface RequestOptions {
   // Lesson-only fields the app adds to the saved turn meta.
   injectMeta?: { reteach?: { nodeIndex: number; round: number } }
   preserveNodes?: boolean
+  aside?: boolean
+  simplify?: boolean
+  imageWork?: boolean
+  askBack?: {
+    nodeIndex: number
+    stage: "answer" | "reasoning"
+    count: number
+    smallerStep: boolean
+  }
   revisionCase?: RevisionCasePayload
   milestonePrep?: { nodes: MilestoneNodePayload[] }
   milestoneDefense?: MilestoneDefensePayload
@@ -242,6 +260,10 @@ export function LearningChat() {
   const [sourceDragOver, setSourceDragOver] = useState(false)
   const [ready, setReady] = useState(false)
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
+  const [simplifyingIndex, setSimplifyingIndex] = useState<number | null>(null)
+  const [pendingImage, setPendingImage] = useState<ChatImage | null>(null)
+  const [imageError, setImageError] = useState<string | null>(null)
+  const [imageBusy, setImageBusy] = useState(false)
   const [showCards, setShowCards] = useState(false)
   const [mapOpen, setMapOpen] = useState(false)
   const [cardIndex, setCardIndex] = useState(0)
@@ -260,7 +282,10 @@ export function LearningChat() {
   const [pathText, setPathText] = useState("")
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const imageInputRef = useRef<HTMLInputElement>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const prefetchRef = useRef<{ nodeIndex: number; raw: string } | null>(null)
+  const prefetchAbortRef = useRef<AbortController | null>(null)
   const streamTextRef = useRef("")
   const sourceFileRef = useRef<HTMLInputElement>(null)
   const pathFileRef = useRef<HTMLInputElement>(null)
@@ -596,7 +621,7 @@ export function LearningChat() {
       } = {}
     ): string => {
       const existing = id ? getSession(id) : null
-      const firstUser = messages.find((m) => m.role === "user")
+      const firstUser = messages.find((m) => m.role === "user" && !m.meta?.aside)
       const idToUse = id || newSessionId()
       const now = Date.now()
       const title = existing?.customTitle
@@ -627,6 +652,12 @@ export function LearningChat() {
         defenses: overrides.defenses !== undefined ? overrides.defenses : existing?.defenses ?? [],
         milestone: overrides.milestone !== undefined ? overrides.milestone : existing?.milestone ?? null,
         teachBack: overrides.teachBack !== undefined ? overrides.teachBack : existing?.teachBack ?? null,
+        memory: buildTopicMemory({
+          turns: messages,
+          nodes: state.nodes,
+          profile: loadLearnerProfile(),
+          evidence: savedEvidence,
+        }),
         ...(existing?.customTitle ? { customTitle: true } : {}),
       }
       saveSession(session)
@@ -635,7 +666,74 @@ export function LearningChat() {
     []
   )
 
+  const cancelPrefetch = () => {
+    prefetchAbortRef.current?.abort()
+    prefetchAbortRef.current = null
+    prefetchRef.current = null
+  }
+
+  // Build the next node's lesson in the background while the learner works
+  // on the current one, so "Next node" opens at once.
+  const startPrefetchNext = (
+    stateAfter: LessonState,
+    turnsAfter: ChatTurn[],
+    fromNode: number,
+    evidenceBase: EvidenceRecord[]
+  ) => {
+    const nextIndex = nextLessonNodeIndex(stateAfter, fromNode)
+    if (nextIndex === null || nextIndex === fromNode) return
+    const nextNode = stateAfter.nodes[nextIndex]
+    if (!nextNode) return
+    prefetchAbortRef.current?.abort()
+    const controller = new AbortController()
+    prefetchAbortRef.current = controller
+    prefetchRef.current = null
+    const profile = loadLearnerProfile()
+    const history = turnsAfter
+      .filter((turn) => !turn.meta?.aside)
+      .slice(-8)
+      .map(({ role, content }) => ({ role, content }))
+    void fetch("/api/advisor", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        messages: history,
+        stream: false,
+        prefetchNext: { nodeIndex: nextIndex, nodeTitle: nextNode.title },
+        mastery: buildMasteryPayload(stateAfter),
+        aiConfig: loadAIConfig(),
+        profile,
+        topicMemory: buildTopicMemory({
+          turns: turnsAfter,
+          nodes: stateAfter.nodes,
+          profile,
+          evidence: evidenceBase,
+        }),
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return
+        const data = await res.json().catch(() => null)
+        const raw = data?.choices?.[0]?.message?.content
+        if (
+          typeof raw === "string" &&
+          raw.trim() &&
+          prefetchAbortRef.current === controller
+        ) {
+          prefetchRef.current = { nodeIndex: nextIndex, raw }
+        }
+      })
+      .catch(() => {
+        // Background work: a failure is silent. The normal request still runs.
+      })
+      .finally(() => {
+        if (prefetchAbortRef.current === controller) prefetchAbortRef.current = null
+      })
+  }
+
   const startNewChat = () => {
+    cancelPrefetch()
     resumedForSessionRef.current = null
     milestoneAutoStartedRef.current = false
     setStartMilestoneRequested(false)
@@ -648,6 +746,9 @@ export function LearningChat() {
     setInput("")
     setError(null)
     setNotice(null)
+    setPendingImage(null)
+    setImageError(null)
+    setSimplifyingIndex(null)
     setStreamText("")
     setSlowWaiting(false)
     abortRef.current?.abort()
@@ -785,14 +886,38 @@ export function LearningChat() {
     streamTextRef.current = ""
     setStreamText("")
     setSlowWaiting(false)
+    let stageTimers: Array<ReturnType<typeof setTimeout>> = []
+    const clearStageTimers = () => {
+      for (const timer of stageTimers) clearTimeout(timer)
+      stageTimers = []
+    }
+    if (options.streamStage) {
+      stageTimers = WAITING_LINES.map((line) =>
+        setTimeout(() => setStageLine(line.text), line.afterMs)
+      )
+    }
+    const stopTimer = setTimeout(() => setSlowWaiting(true), SLOW_AFTER_MS)
     try {
       const res = await fetch("/api/advisor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          messages: history.map(({ role, content }) => ({ role, content })),
+          messages: history.map(({ role, content, image }) => ({
+            role,
+            content: image ? imageMessageContent(content, image) : content,
+          })),
           stream: true,
+          aside: options.aside === true,
+          simplify: options.simplify === true,
+          imageWork: options.imageWork === true,
+          askBack: options.askBack,
+          topicMemory: buildTopicMemory({
+            turns: history,
+            nodes: stateForRequest.nodes,
+            profile: loadLearnerProfile(),
+            evidence,
+          }),
           resume: options.resume === true,
           checkResult: options.checkResult,
           nextMove: options.nextMove,
@@ -845,14 +970,17 @@ export function LearningChat() {
           for (const event of events) {
             if (typeof event.delta === "string" && event.delta) {
               raw += event.delta
-              if (!stageSet && options.streamStage) {
+              if (!stageSet) {
                 stageSet = true
-                setStageLine(options.streamStage)
+                clearStageTimers()
+                if (options.streamStage) {
+                  const nextStage = options.streamStage
+                  setStageLine((prev) => (nextStage !== prev ? nextStage : ""))
+                }
               }
               const visible = visibleStreamText(raw)
               streamTextRef.current = visible
               setStreamText(visible)
-              setSlowWaiting(false)
             } else if (event.error) {
               const streamError = new Error(event.error) as Error & { code?: string }
               streamError.code = event.code
@@ -885,6 +1013,8 @@ export function LearningChat() {
       }
       return data?.choices?.[0]?.message?.content || ""
     } finally {
+      clearStageTimers()
+      clearTimeout(stopTimer)
       abortRef.current = null
       streamTextRef.current = ""
       setStreamText("")
@@ -893,6 +1023,7 @@ export function LearningChat() {
 
   const stopReply = () => {
     abortRef.current?.abort()
+    cancelPrefetch()
   }
 
   const describeError = (err: any) => {
@@ -1002,6 +1133,46 @@ export function LearningChat() {
       setSessionId(savedId)
       window.history.replaceState(null, "", `/?session=${savedId}`)
     }
+
+    // Pre-build the next node's lesson when a lesson is shown.
+    if (!options.preserveNodes && !nextFlow && nextState.phase !== "result") {
+      const lastTurn = nextTurns[nextTurns.length - 1]
+      const lastMeta = lastTurn?.meta
+      if (
+        lastTurn?.role === "assistant" &&
+        !lastMeta?.aside &&
+        lastMeta?.phase !== "result" &&
+        (lastMeta?.quickCheck || lastMeta?.checkTask)
+      ) {
+        const fromNode =
+          typeof lastMeta.checkNode === "number" ? lastMeta.checkNode : nextState.checkNode
+        if (fromNode !== null && fromNode !== undefined) {
+          startPrefetchNext(nextState, nextTurns, fromNode, nextEvidence)
+        }
+      }
+    }
+  }
+
+  // A free-form ask, an image of work, or an ask-back. These keep the lesson,
+  // quick check, and evidence check exactly where they were.
+  const applyAside = (
+    historyBefore: ChatTurn[],
+    raw: string,
+    baseState: LessonState,
+    id: string | null,
+    evidenceBase: EvidenceRecord[],
+    injectMeta: Partial<NonNullable<ChatTurn["meta"]>> = {}
+  ) => {
+    let { text } = splitTeacherReply(raw)
+    if (!text.trim()) text = "I am here. Tell me which part is unclear."
+    const meta = { aside: true, ...injectMeta }
+    const nextTurns: ChatTurn[] = [...historyBefore, { role: "assistant", content: text, meta }]
+    setTurns(nextTurns)
+    const savedId = persist(id, nextTurns, baseState, evidenceBase)
+    if (savedId && savedId !== id) {
+      setSessionId(savedId)
+      window.history.replaceState(null, "", `/?session=${savedId}`)
+    }
   }
 
   const resumeSession = async (
@@ -1010,6 +1181,7 @@ export function LearningChat() {
     evidenceBase: EvidenceRecord[]
   ) => {
     if (session.messages.length === 0) return
+    cancelPrefetch()
     setIsLoading(true)
     setStageLine(STAGE_LINES.readingAnswer)
     setError(null)
@@ -1105,6 +1277,7 @@ export function LearningChat() {
   const beginMilestone = async () => {
     if (isLoading || milestone || teachBack || flow) return
     if (!milestoneAvailable({ nodes: lessonState.nodes, mastered: lessonState.mastered })) return
+    cancelPrefetch()
     setError(null)
     setIsLoading(true)
     setStageLine(STAGE_LINES.makingPath)
@@ -1223,6 +1396,7 @@ export function LearningChat() {
     if (!canTeachBackNode(node)) return
     const nodeIndex = lessonState.nodes.findIndex((item) => item.id === node.id)
     if (nodeIndex < 0) return
+    cancelPrefetch()
     setError(null)
     setIsLoading(true)
     setStageLine(STAGE_LINES.writingExplanation)
@@ -1387,6 +1561,7 @@ export function LearningChat() {
     if (isLoading || flow || milestone || teachBack || lessonState.phase === "result") return
     const node = lessonState.nodes[nodeIndex]
     if (!node) return
+    cancelPrefetch()
     const action = nextStuckAction(turns, nodeIndex)
     setError(null)
     setNotice(null)
@@ -1441,7 +1616,50 @@ export function LearningChat() {
     options: { visibleText?: string; nextMove?: NextMoveId } = {}
   ) => {
     const text = rawText.trim()
-    if (!text || isLoading) return
+    const attached = pendingImage
+    if ((!text && !attached) || isLoading) return
+    setError(null)
+    setNotice(null)
+
+    // Photo or screenshot of work: aside turn, lesson place unchanged.
+    if (attached) {
+      const content = text || "Here is a photo of my work."
+      const userTurn: ChatTurn = {
+        role: "user",
+        content,
+        image: attached,
+        meta: { aside: true },
+      }
+      const history: ChatTurn[] = [...turns, userTurn]
+      setTurns(history)
+      setInput("")
+      setPendingImage(null)
+      setImageError(null)
+      setIsLoading(true)
+      setStageLine(STAGE_LINES.readingAnswer)
+      try {
+        const raw = await requestReply(history, lessonState, {
+          imageWork: true,
+          streamStage: STAGE_LINES.writingExplanation,
+        })
+        setStageLine(STAGE_LINES.makingPath)
+        applyAside(history, raw, lessonState, sessionId, evidence)
+      } catch (err: any) {
+        if (err?.name === "AbortError") {
+          setNotice("Stopped. Your message is still here.")
+        } else {
+          setError(describeError(err))
+          setTurns((prev) => prev.slice(0, -1))
+          setInput(text)
+          setPendingImage(attached)
+        }
+      } finally {
+        setIsLoading(false)
+      }
+      return
+    }
+
+    if (!text) return
     if (milestone) {
       await submitMilestoneInput(text)
       return
@@ -1455,9 +1673,96 @@ export function LearningChat() {
       return
     }
 
-    setError(null)
-    setNotice(null)
     const checkBefore = getCheckProgress(turns)
+    const quickPending = (() => {
+      for (let i = turns.length - 1; i >= 0; i--) {
+        const turn = turns[i]
+        if (turn.role !== "assistant") continue
+        if (turn.meta?.aside) continue
+        return quickCheckPending(turn.meta)
+      }
+      return false
+    })()
+    const hasConvo = turns.length > 0
+
+    // Free-form asks inside a lesson: answer without moving the lesson.
+    if (hasConvo && (quickPending || !checkBefore.open || isFreeFormAsk(text))) {
+      const userTurn: ChatTurn = { role: "user", content: text, meta: { aside: true } }
+      const history: ChatTurn[] = [...turns, userTurn]
+      setTurns(history)
+      setInput("")
+      setIsLoading(true)
+      setStageLine(STAGE_LINES.readingAnswer)
+      try {
+        const raw = await requestReply(history, lessonState, {
+          aside: true,
+          streamStage: STAGE_LINES.writingExplanation,
+        })
+        setStageLine(STAGE_LINES.makingPath)
+        applyAside(history, raw, lessonState, sessionId, evidence)
+      } catch (err: any) {
+        if (err?.name === "AbortError") {
+          setNotice("Stopped. Your message is still here.")
+        } else {
+          setError(describeError(err))
+          setTurns((prev) => prev.slice(0, -1))
+          setInput(text)
+        }
+      } finally {
+        setIsLoading(false)
+      }
+      return
+    }
+
+    // Vague, short, or off-topic answers during a check get one small question
+    // back. After two in a row the teacher moves to a smaller step.
+    if (
+      checkBefore.open &&
+      (checkBefore.stage === "answer" || checkBefore.stage === "reasoning") &&
+      isVagueAnswer(text)
+    ) {
+      const nodeIndex = checkBefore.nodeIndex ?? lessonState.checkNode ?? 0
+      const smallerStep = nextAskBackAction(turns, nodeIndex) === "smaller_step"
+      const count = askBackCount(turns, nodeIndex) + 1
+      const userTurn: ChatTurn = { role: "user", content: text, meta: { aside: true } }
+      const history: ChatTurn[] = [...turns, userTurn]
+      setTurns(history)
+      setInput("")
+      setIsLoading(true)
+      setStageLine(STAGE_LINES.readingAnswer)
+      try {
+        const raw = await requestReply(history, lessonState, {
+          askBack: {
+            nodeIndex,
+            stage: checkBefore.stage,
+            count,
+            smallerStep,
+          },
+          streamStage: STAGE_LINES.writingExplanation,
+        })
+        setStageLine(STAGE_LINES.makingPath)
+        applyAside(
+          history,
+          raw,
+          lessonState,
+          sessionId,
+          evidence,
+          smallerStep ? { smallerStep: { nodeIndex } } : { askBack: { nodeIndex, count } }
+        )
+      } catch (err: any) {
+        if (err?.name === "AbortError") {
+          setNotice("Stopped. Your message is still here.")
+        } else {
+          setError(describeError(err))
+          setTurns((prev) => prev.slice(0, -1))
+          setInput(text)
+        }
+      } finally {
+        setIsLoading(false)
+      }
+      return
+    }
+
     const userTurn: ChatTurn = { role: "user", content: options.visibleText ?? text }
     const history: ChatTurn[] = [...turns, userTurn]
     setTurns(history)
@@ -1480,6 +1785,21 @@ export function LearningChat() {
     }
 
     try {
+      if (options.nextMove === "next_node") {
+        const cached = prefetchRef.current
+        prefetchRef.current = null
+        const fromNode = lessonState.checkNode ?? currentIndex ?? null
+        const nextIndex =
+          fromNode !== null && fromNode !== undefined
+            ? nextLessonNodeIndex(lessonState, fromNode)
+            : null
+        if (cached && nextIndex !== null && cached.nodeIndex === nextIndex) {
+          setStageLine(STAGE_LINES.makingPath)
+          applyReply(history, cached.raw, lessonState, sessionId, evidence)
+          return
+        }
+        cancelPrefetch()
+      }
       const raw = await requestReply(history, lessonState, {
         nextMove: options.nextMove,
         lastMistake,
@@ -1644,6 +1964,59 @@ export function LearningChat() {
     }
   }
 
+  // Re-send one teacher reply in easier words and replace it in place.
+  const simplifyReply = async (index: number) => {
+    if (isLoading) return
+    const target = turns[index]
+    if (!target || target.role !== "assistant") return
+    setError(null)
+    setNotice(null)
+    const history = turns.slice(0, index + 1)
+    setSimplifyingIndex(index)
+    setIsLoading(true)
+    setStageLine(STAGE_LINES.writingExplanation)
+    try {
+      const raw = await requestReply(history, lessonState, {
+        simplify: true,
+        streamStage: STAGE_LINES.writingExplanation,
+      })
+      const parsed = splitTeacherReply(raw)
+      const text = parsed.text.trim()
+      if (!text) throw new Error("Empty reply")
+      const nextTurns = turns.map((turn, i) => (i === index ? { ...turn, content: text } : turn))
+      setTurns(nextTurns)
+      persist(sessionId, nextTurns, lessonState, evidence)
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        setNotice("Stopped. Your message is still here.")
+      } else {
+        setError(describeError(err))
+      }
+    } finally {
+      setSimplifyingIndex(null)
+      setIsLoading(false)
+    }
+  }
+
+  const handleImageFile = async (file: File) => {
+    setImageError(null)
+    if (!isImageFile(file)) {
+      setImageError("Use a PNG, JPG, WebP, or GIF image.")
+      return
+    }
+    setImageBusy(true)
+    try {
+      const image = await readImageFile(file)
+      setPendingImage(image)
+    } catch (err: any) {
+      setImageError(
+        typeof err?.message === "string" ? err.message : "Could not read that image."
+      )
+    } finally {
+      setImageBusy(false)
+    }
+  }
+
   const downloadChat = () => {
     if (turns.length === 0) return
     const firstUser = turns.find((t) => t.role === "user")
@@ -1803,6 +2176,7 @@ export function LearningChat() {
 
   const startBuiltPath = () => {
     if (!pathPlan || !canStartPath(pathPlan)) return
+    cancelPrefetch()
     const selected = pathSources.filter((source) => pathPicked.includes(source.id))
     const firstTurn = buildPathFirstTurn(pathPlan)
     const nextState = deriveState([firstTurn])
@@ -1857,12 +2231,15 @@ export function LearningChat() {
   const pendingQuickIndex = (() => {
     for (let i = turns.length - 1; i >= 0; i--) {
       const turn = turns[i]
-      if (turn.role === "assistant") return quickCheckPending(turn.meta) ? i : -1
+      if (turn.role === "assistant") {
+        if (turn.meta?.aside) continue
+        return quickCheckPending(turn.meta) ? i : -1
+      }
     }
     return -1
   })()
   const pendingQuick = pendingQuickIndex >= 0
-  const composerLocked = (check.open && check.stage === "confidence") || pendingQuick
+  const composerLocked = check.open && check.stage === "confidence"
   const flowExplain = Boolean(flow && flow.stage === "explain")
   const milestoneReady = milestoneAvailable({ nodes: lessonState.nodes, mastered: lessonState.mastered })
   const activeMilestoneTask = milestone ? currentMilestoneTask(milestone) : null
@@ -1931,7 +2308,7 @@ export function LearningChat() {
           ? "Type what you would change, and why..."
           : "Explain it in your own words..."
         : pendingQuick
-          ? "Pick an answer in the quick check above."
+          ? "Ask a question or pick an answer above."
         : composerLocked
           ? "Pick your confidence above."
           : check.open && check.stage === "answer"
@@ -2047,6 +2424,14 @@ export function LearningChat() {
                   <div key={index} className="flex justify-end">
                     <div className="max-w-[88%] rounded-[18px] rounded-br-[6px] bg-cream px-4 py-2.5 text-[15px] text-night">
                       <p className="whitespace-pre-wrap break-words leading-[1.5]">{turn.content}</p>
+                      {turn.image && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={turn.image.dataUrl}
+                          alt={`Attached work: ${turn.image.name}`}
+                          className="mt-2 max-h-48 max-w-full rounded-[12px] border border-night/10 object-contain"
+                        />
+                      )}
                     </div>
                   </div>
                 )
@@ -2060,7 +2445,11 @@ export function LearningChat() {
                     nodeTitle={resultNode?.title}
                     nodeNumber={resultNodeIndex >= 0 ? resultNodeIndex + 1 : null}
                     nodeTotal={lessonState.nodes.length}
-                    explanation={stripResultHeadline(turn.content)}
+                    explanation={
+                      simplifyingIndex === index && isLoading && streamText
+                        ? streamText
+                        : stripResultHeadline(turn.content)
+                    }
                     evidence={resultEvidence}
                     moves={nextMoveOptions.moves}
                     recommendedReason={nextMoveOptions.recommendedReason}
@@ -2069,6 +2458,10 @@ export function LearningChat() {
                     canRead={voiceOk}
                     isSpeaking={speakingIndex === index}
                     onToggleRead={() => toggleSpeak(index, turn.content)}
+                    copied={copiedIndex === index}
+                    onCopy={() => void copyReply(index, turn.content)}
+                    onExplainSimpler={() => void simplifyReply(index)}
+                    simplerBusy={isLoading}
                   />
                 )
               }
@@ -2110,6 +2503,14 @@ export function LearningChat() {
                       >
                         {copiedIndex === index ? "Copied" : "Copy"}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => void simplifyReply(index)}
+                        disabled={isLoading}
+                        className="min-h-[44px] rounded-full px-2 text-[12px] text-stone transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream disabled:opacity-40 md:min-h-[32px]"
+                      >
+                        Explain simpler
+                      </button>
                       {isLast && !isLoading && !flow && !milestone && !teachBack && (
                         <button
                           type="button"
@@ -2122,7 +2523,13 @@ export function LearningChat() {
                     </div>
                   </div>
                   <div className="rounded-[18px] rounded-bl-[6px] bg-night-2 px-4 py-3.5">
-                    <RichText text={turn.content} />
+                    <RichText
+                      text={
+                        simplifyingIndex === index && isLoading && streamText
+                          ? streamText
+                          : turn.content
+                      }
+                    />
                     {turn.meta?.diagram && <LessonDiagramView diagram={turn.meta.diagram} />}
                     {turn.meta?.quickCheck && (
                       <div className="mt-4">
@@ -2170,7 +2577,7 @@ export function LearningChat() {
               )
             })}
 
-            {isLoading && streamText && (
+            {isLoading && streamText && simplifyingIndex === null && (
               <div className="max-w-[95%]">
                 <div className="mb-1 flex items-center gap-2">
                   <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-stone">
@@ -2190,18 +2597,15 @@ export function LearningChat() {
                 aria-live="polite"
                 className="flex flex-wrap items-center gap-x-3 gap-y-2 py-1 text-[14px] text-stone"
               >
-                <span>{stageLine}</span>
-                {slowWaiting && !streamText && (
-                  <>
-                    <span>{STILL_WORKING_LINE}</span>
-                    <button
-                      type="button"
-                      onClick={stopReply}
-                      className="btn-secondary min-h-[44px] px-4 text-[13px]"
-                    >
-                      Stop
-                    </button>
-                  </>
+                {stageLine && <span>{stageLine}</span>}
+                {slowWaiting && (
+                  <button
+                    type="button"
+                    onClick={stopReply}
+                    className="btn-secondary min-h-[44px] px-4 text-[13px]"
+                  >
+                    Stop
+                  </button>
                 )}
               </div>
             )}
@@ -2494,11 +2898,68 @@ export function LearningChat() {
                 {sourceError}
               </p>
             )}
+            {pendingImage && (
+              <div className="mb-2 flex items-center gap-2 rounded-[14px] border border-line bg-night-2 p-1.5 pr-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={pendingImage.dataUrl}
+                  alt="Attached work ready to send"
+                  className="h-12 w-12 shrink-0 rounded-[10px] border border-line object-cover"
+                />
+                <span className="min-w-0 flex-1 truncate text-[12px] text-cream-muted">
+                  {pendingImage.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPendingImage(null)}
+                  aria-label="Remove image"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-stone transition-colors hover:bg-panel-2 hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+            {imageBusy && (
+              <p role="status" aria-live="polite" className="mb-2 text-[12px] text-stone">
+                Reading image…
+              </p>
+            )}
+            {imageError && (
+              <p role="alert" className="mb-2 text-[12px] leading-[1.5] text-[#e08a7a]">
+                {imageError}
+              </p>
+            )}
             <div
               className={`flex items-end gap-2 rounded-[18px] border bg-night-2 p-2 focus-within:border-line-strong ${
                 sourceDragOver ? "border-cream" : "border-line"
               }`}
             >
+              {!milestone && !teachBack && (
+                <>
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="sr-only"
+                    aria-label="Choose an image of your work"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      if (file) void handleImageFile(file)
+                      e.target.value = ""
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    disabled={isLoading || composerLocked || imageBusy}
+                    aria-label="Attach image"
+                    title="Attach an image of your work"
+                    className="min-h-[44px] shrink-0 rounded-[12px] border border-line bg-night px-2.5 text-[12px] text-cream-muted transition-colors hover:border-line-strong hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream disabled:opacity-40"
+                  >
+                    Image
+                  </button>
+                </>
+              )}
               <label htmlFor="learning-chat-input" className="sr-only">
                 What do you want to learn?
               </label>
@@ -2516,7 +2977,7 @@ export function LearningChat() {
               <button
                 type="submit"
                 className="btn-primary min-h-[44px] shrink-0 px-5 text-[14px]"
-                disabled={isLoading || composerLocked || !input.trim()}
+                disabled={isLoading || composerLocked || (!input.trim() && !pendingImage)}
               >
                 Send
               </button>

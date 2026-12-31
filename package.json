@@ -19,6 +19,7 @@
   "dependencies": {
     "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.4",
+    "katex": "^0.19.6",
     "next": "^16.5.3",
     "openai": "^7.83.0",
     "pdfjs-dist": "^6.5.438",

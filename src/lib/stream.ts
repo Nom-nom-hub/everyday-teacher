@@ -11,9 +11,14 @@ export const STAGE_LINES = {
 
 export type StageKey = keyof typeof STAGE_LINES
 
-// After this long with nothing arrived, show the still-working line and Stop.
-export const SLOW_AFTER_MS = 20000
-export const STILL_WORKING_LINE = "Still working. This can take a while."
+// While no words have arrived, change the stage line as real time passes.
+// At SLOW_AFTER_MS the Stop button appears and stays until text or the end.
+export const SLOW_AFTER_MS = 10000
+export const WAITING_LINES = [
+  { afterMs: 2500, text: "Waiting for the model to answer…" },
+  { afterMs: 6000, text: "The model is taking longer than usual…" },
+  { afterMs: 10000, text: "No reply yet. You can stop and try again." },
+] as const
 
 export interface StreamEvent {
   delta?: string

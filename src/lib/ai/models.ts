@@ -7,19 +7,19 @@ export interface AIModelOption {
   hint: string
 }
 
-export const DEFAULT_MODEL_ID = "auto/coding:free"
+export const DEFAULT_MODEL_ID = "auto/chat:free"
 export const LEGACY_MODEL_ID = "gpt-3.5-turbo"
 
 export const AI_MODELS: AIModelOption[] = [
   {
-    id: "auto/coding:free",
-    name: "Balanced",
-    hint: "Default. Good for most learning chats.",
-  },
-  {
     id: "auto/chat:free",
     name: "Fast replies",
-    hint: "Shorter, quicker answers.",
+    hint: "Default. Quickest answers for lessons and chat.",
+  },
+  {
+    id: "auto/coding:free",
+    name: "Balanced",
+    hint: "Good for most learning chats.",
   },
   {
     id: "auto/reasoning:free",

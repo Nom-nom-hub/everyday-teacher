@@ -51,6 +51,25 @@ export function latestCheckTask(turns: ChatTurn[]): string {
   return ""
 }
 
+// The next node the learner will work on after this one, skipping mastered ones.
+export function nextLessonNodeIndex(
+  state: LessonState,
+  fromNode?: number | null
+): number | null {
+  let current = fromNode
+  if (current === undefined || current === null || current < 0) {
+    current = state.checkNode
+  }
+  if (current === undefined || current === null || current < 0) {
+    current = state.nodes.findIndex((node) => node.state === "learning" || node.state === "shaky")
+  }
+  const start = current >= 0 ? current + 1 : 0
+  for (let i = start; i < state.nodes.length; i++) {
+    if (state.nodes[i].state !== "mastered") return i
+  }
+  return null
+}
+
 // Replace the current node with two smaller nodes. The first part is the one
 // the learner works on now.
 export function splitNodeInState(

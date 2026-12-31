@@ -17,6 +17,10 @@ interface ResultCardProps {
   canRead?: boolean
   isSpeaking?: boolean
   onToggleRead?: () => void
+  copied?: boolean
+  onCopy?: () => void
+  onExplainSimpler?: () => void
+  simplerBusy?: boolean
 }
 
 function ProcessValue({ evidence }: { evidence?: EvidenceRecord }) {
@@ -41,6 +45,10 @@ export function ResultCard({
   canRead = false,
   isSpeaking = false,
   onToggleRead,
+  copied = false,
+  onCopy,
+  onExplainSimpler,
+  simplerBusy = false,
 }: ResultCardProps) {
   const rows: { label: string; value: React.ReactNode }[] = [
     { label: "Response", value: evidence?.answer || "—" },
@@ -58,16 +66,37 @@ export function ResultCard({
           Evidence check
           {nodeNumber !== null ? ` · Node ${nodeNumber} of ${nodeTotal}` : ""}
         </p>
-        {canRead && onToggleRead && (
-          <button
-            type="button"
-            onClick={onToggleRead}
-            aria-label={isSpeaking ? "Stop reading aloud" : "Read reply aloud"}
-            className="shrink-0 rounded-full px-2 py-1 text-[12px] text-stone transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
-          >
-            {isSpeaking ? "Stop" : "Read aloud"}
-          </button>
-        )}
+        <div className="flex flex-wrap items-center justify-end gap-0.5">
+          {canRead && onToggleRead && (
+            <button
+              type="button"
+              onClick={onToggleRead}
+              aria-label={isSpeaking ? "Stop reading aloud" : "Read reply aloud"}
+              className="shrink-0 rounded-full px-2 py-1 text-[12px] text-stone transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+            >
+              {isSpeaking ? "Stop" : "Read aloud"}
+            </button>
+          )}
+          {onCopy && (
+            <button
+              type="button"
+              onClick={onCopy}
+              className="shrink-0 rounded-full px-2 py-1 text-[12px] text-stone transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+            >
+              {copied ? "Copied" : "Copy"}
+            </button>
+          )}
+          {onExplainSimpler && (
+            <button
+              type="button"
+              onClick={onExplainSimpler}
+              disabled={simplerBusy || loading}
+              className="shrink-0 rounded-full px-2 py-1 text-[12px] text-stone transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream disabled:opacity-40"
+            >
+              Explain simpler
+            </button>
+          )}
+        </div>
       </div>
       <h3 className="mt-2 text-[28px] font-normal leading-[1.1] tracking-[-0.02em] text-cream md:text-[32px]">
         {resultWord}

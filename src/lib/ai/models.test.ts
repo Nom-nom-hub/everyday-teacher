@@ -10,12 +10,12 @@ import {
 
 describe('model choices', () => {
   it('offers plain names with a working free default', () => {
-    expect(DEFAULT_MODEL_ID).toBe('auto/coding:free')
-    expect(AI_MODELS[0]).toMatchObject({ id: 'auto/coding:free', name: 'Balanced' })
-    expect(AI_MODELS.map((model) => model.name)).toEqual(['Balanced', 'Fast replies', 'Deeper thinking'])
+    expect(DEFAULT_MODEL_ID).toBe('auto/chat:free')
+    expect(AI_MODELS[0]).toMatchObject({ id: 'auto/chat:free', name: 'Fast replies' })
+    expect(AI_MODELS.map((model) => model.name)).toEqual(['Fast replies', 'Balanced', 'Deeper thinking'])
     expect(isKnownModel(DEFAULT_MODEL_ID)).toBe(true)
     expect(isKnownModel('gpt-3.5-turbo')).toBe(false)
-    expect(modelName(DEFAULT_MODEL_ID)).toBe('Balanced')
+    expect(modelName(DEFAULT_MODEL_ID)).toBe('Fast replies')
   })
 
   it('recognises provider model refusals but not other failures', () => {
