@@ -82,10 +82,31 @@ export interface PathPlan {
   thinNote?: string
 }
 
+export interface LessonDiagram {
+  kind: "steps" | "parts" | "compare"
+  title: string
+  items: { label: string; detail?: string }[]
+}
+
+export interface QuickCheck {
+  question: string
+  options: string[]
+  answer: number
+  feedback?: string
+}
+
 export interface TeacherMeta {
   // Local-only marker for prompts the app adds for a spaced return, revision,
   // milestone, or teach-back.
   flow?: "return" | "revision" | "milestone" | "teach_back"
+  // Lesson-first fields: the task shown after the quick check, the diagram,
+  // the one-tap quick check, the chosen option, and a stuck re-teach round.
+  checkTask?: string
+  diagram?: LessonDiagram
+  quickCheck?: QuickCheck
+  quickCheckChoice?: number
+  reteach?: { nodeIndex: number; round: number }
+  splitTitles?: string[]
   // A path built from the learner's own material, before it becomes a topic.
   pathPlan?: PathPlan
   milestones?: string[]
@@ -286,8 +307,9 @@ export function mergeMeta(prev: LessonState, meta: TeacherMeta): LessonState {
     }
   }
 
-  if (isPhase(meta.phase)) {
-    next.phase = meta.phase
+  const effectivePhase = lessonPhase(meta)
+  if (isPhase(effectivePhase)) {
+    next.phase = effectivePhase
   }
 
   if (typeof meta.checkNode === "number" && validIndex(meta.checkNode)) {
@@ -451,6 +473,19 @@ export interface CheckProgress {
 
 const CONFIDENCE_TURN = /^Confidence:\s*/i
 
+// A model may label a lesson reply "teach" even when it carries the quick check
+// and evidence task. Treat that reply as the start of the check.
+function lessonPhase(meta: TeacherMeta): Phase | undefined {
+  if (
+    meta.phase === "teach" &&
+    (meta.quickCheck || meta.checkTask) &&
+    !meta.resultWord
+  ) {
+    return "check"
+  }
+  return meta.phase
+}
+
 export function getCheckProgress(turns: ChatTurn[]): CheckProgress {
   const closed: CheckProgress = {
     open: false,
@@ -467,13 +502,23 @@ export function getCheckProgress(turns: ChatTurn[]): CheckProgress {
   let lastPhase: Phase | undefined
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i]
-    if (turn.role === "assistant" && turn.meta && isPhase(turn.meta.phase)) {
+    if (turn.role === "assistant" && turn.meta && isPhase(lessonPhase(turn.meta))) {
       lastPhaseIndex = i
-      lastPhase = turn.meta.phase
+      lastPhase = lessonPhase(turn.meta)
       break
     }
   }
   if (lastPhaseIndex < 0 || !lastPhase || (lastPhase !== "check" && lastPhase !== "checking")) {
+    return closed
+  }
+
+  // A lesson opens with a one-tap quick check. The evidence check starts only
+  // after the learner picks one option.
+  const phaseTurn = turns[lastPhaseIndex]
+  if (
+    phaseTurn.meta?.quickCheck &&
+    typeof phaseTurn.meta.quickCheckChoice !== "number"
+  ) {
     return closed
   }
 
@@ -482,7 +527,7 @@ export function getCheckProgress(turns: ChatTurn[]): CheckProgress {
   let nodeIndex: number | null = null
   for (let i = lastPhaseIndex; i >= 0; i--) {
     const turn = turns[i]
-    if (turn.role === "assistant" && turn.meta?.phase === "check") {
+    if (turn.role === "assistant" && turn.meta && lessonPhase(turn.meta) === "check") {
       start = i
       nodeIndex = typeof turn.meta.checkNode === "number" ? turn.meta.checkNode : null
       break
