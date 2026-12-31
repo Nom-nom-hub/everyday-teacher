@@ -1,11 +1,15 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   DEFAULT_AI_CONFIG,
+  DEFAULT_LEARNER_PROFILE,
   loadAIConfig,
+  loadLearnerProfile,
   saveAIConfig,
+  saveLearnerProfile,
 } from '@/lib/ai/client-config'
 
 const STORAGE_KEY = 'everyday-teacher:ai-config'
+const PROFILE_KEY = 'everyday-teacher:learner-profile'
 
 describe('AI settings', () => {
   beforeEach(() => {
@@ -47,5 +51,34 @@ describe('AI settings', () => {
     )
 
     expect(loadAIConfig().model).toBe('auto/coding:free')
+  })
+})
+
+describe('read-aloud setting', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  it('is off by default', () => {
+    expect(DEFAULT_LEARNER_PROFILE.readAloud).toBe(false)
+    expect(loadLearnerProfile().readAloud).toBe(false)
+  })
+
+  it('stays off for an old saved profile that has no read-aloud field', () => {
+    window.localStorage.setItem(
+      PROFILE_KEY,
+      JSON.stringify({ level: 'beginner', style: 'balanced', goal: 'Budget better' })
+    )
+    expect(loadLearnerProfile().readAloud).toBe(false)
+  })
+
+  it('stays on when the learner turns it on and saves settings', () => {
+    saveLearnerProfile({
+      level: 'beginner',
+      style: 'balanced',
+      goal: 'Budget better',
+      readAloud: true,
+    })
+    expect(loadLearnerProfile().readAloud).toBe(true)
   })
 })

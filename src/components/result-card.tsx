@@ -14,6 +14,9 @@ interface ResultCardProps {
   recommendedReason: string
   loading: boolean
   onMove: (id: NextMoveOption["id"], label: string) => void
+  canRead?: boolean
+  isSpeaking?: boolean
+  onToggleRead?: () => void
 }
 
 function ProcessValue({ evidence }: { evidence?: EvidenceRecord }) {
@@ -35,6 +38,9 @@ export function ResultCard({
   recommendedReason,
   loading,
   onMove,
+  canRead = false,
+  isSpeaking = false,
+  onToggleRead,
 }: ResultCardProps) {
   const rows: { label: string; value: React.ReactNode }[] = [
     { label: "Response", value: evidence?.answer || "—" },
@@ -47,10 +53,22 @@ export function ResultCard({
 
   return (
     <section aria-label="Evidence check result" className="panel-soft p-5 md:p-6">
-      <p className="eyebrow">
-        Evidence check
-        {nodeNumber !== null ? ` · Node ${nodeNumber} of ${nodeTotal}` : ""}
-      </p>
+      <div className="flex items-start justify-between gap-3">
+        <p className="eyebrow">
+          Evidence check
+          {nodeNumber !== null ? ` · Node ${nodeNumber} of ${nodeTotal}` : ""}
+        </p>
+        {canRead && onToggleRead && (
+          <button
+            type="button"
+            onClick={onToggleRead}
+            aria-label={isSpeaking ? "Stop reading aloud" : "Read reply aloud"}
+            className="shrink-0 rounded-full px-2 py-1 text-[12px] text-stone transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream"
+          >
+            {isSpeaking ? "Stop" : "Read aloud"}
+          </button>
+        )}
+      </div>
       <h3 className="mt-2 text-[28px] font-normal leading-[1.1] tracking-[-0.02em] text-cream md:text-[32px]">
         {resultWord}
       </h3>

@@ -162,6 +162,33 @@ function readMetaObject(parsed: unknown, meta: TeacherMeta): void {
 
   if (typeof obj.teachBackClear === "boolean") meta.teachBackClear = obj.teachBackClear
 
+  if (obj.pathPlan && typeof obj.pathPlan === "object" && !Array.isArray(obj.pathPlan)) {
+    const rawPlan = obj.pathPlan as Record<string, unknown>
+    const title = typeof rawPlan.title === "string" ? rawPlan.title.trim().slice(0, 160) : ""
+    const nodes: { title: string; goal: string; task: string }[] = []
+    if (Array.isArray(rawPlan.nodes)) {
+      for (const item of rawPlan.nodes) {
+        if (nodes.length >= MAX_NODES) break
+        if (!item || typeof item !== "object") continue
+        const rawNode = item as Record<string, unknown>
+        const nodeTitle = typeof rawNode.title === "string" ? rawNode.title.trim().slice(0, 160) : ""
+        if (!nodeTitle) continue
+        nodes.push({
+          title: nodeTitle,
+          goal: typeof rawNode.goal === "string" ? rawNode.goal.trim().slice(0, 240) : "",
+          task: typeof rawNode.task === "string" ? rawNode.task.trim().slice(0, 500) : "",
+        })
+      }
+    }
+    const thinNote =
+      typeof rawPlan.thinNote === "string" ? rawPlan.thinNote.trim().slice(0, 400) : ""
+    if (nodes.length > 0 || thinNote) {
+      const plan: { title: string; nodes: typeof nodes; thinNote?: string } = { title, nodes }
+      if (thinNote) plan.thinNote = thinNote
+      meta.pathPlan = plan
+    }
+  }
+
   // Legacy fields
   if (Array.isArray(obj.completed)) {
     const completed = obj.completed.filter(

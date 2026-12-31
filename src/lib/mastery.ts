@@ -68,10 +68,26 @@ export interface NodeUpdate {
   result?: ResultWord
 }
 
+export interface PathPlanNode {
+  title: string
+  goal: string
+  task: string
+}
+
+// A path built from the learner's own material, shown for review before it
+// becomes a topic. thinNote says what the material does not cover.
+export interface PathPlan {
+  title: string
+  nodes: PathPlanNode[]
+  thinNote?: string
+}
+
 export interface TeacherMeta {
   // Local-only marker for prompts the app adds for a spaced return, revision,
   // milestone, or teach-back.
   flow?: "return" | "revision" | "milestone" | "teach_back"
+  // A path built from the learner's own material, before it becomes a topic.
+  pathPlan?: PathPlan
   milestones?: string[]
   nodes?: NodeUpdate[]
   phase?: Phase
