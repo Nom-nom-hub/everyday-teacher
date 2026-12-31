@@ -103,6 +103,16 @@ import {
   type SourceDoc,
 } from "@/lib/sources"
 import { ProgramBuilder } from "@/components/program-builder"
+import { ProgramCoursesPanel } from "@/components/program-courses-panel"
+import {
+  buildLessonTurn,
+  courseLessonNodes,
+  findCourse,
+  nextCourseId,
+  prefetchTargets,
+  writeCourseWith,
+} from "@/lib/course"
+import type { ProgramPlan } from "@/lib/program"
 import {
   getSession,
   makeSessionTitle,
@@ -281,6 +291,11 @@ export function LearningChat() {
   const [showProgramBuilder, setShowProgramBuilder] = useState(false)
   const [programInitialGoal, setProgramInitialGoal] = useState("")
   const [programSessionId, setProgramSessionId] = useState<string | null>(null)
+  const [program, setProgram] = useState<ProgramPlan | null>(null)
+  const programRef = useRef<ProgramPlan | null>(null)
+  const sessionIdRef = useRef<string | null>(null)
+  const [courseLines, setCourseLines] = useState<Record<string, string>>({})
+  const writingCoursesRef = useRef<Set<string>>(new Set())
   const [pathError, setPathError] = useState<string | null>(null)
   const [pathName, setPathName] = useState("")
   const [pathText, setPathText] = useState("")
@@ -418,6 +433,10 @@ export function LearningChat() {
           setReady(true)
           return
         }
+        const loadedProgram = session.program ?? null
+        programRef.current = loadedProgram
+        sessionIdRef.current = session.id
+        setProgram(loadedProgram)
         const hasTurnMeta = session.messages.some((m) => m.role === "assistant" && m.meta)
         let loadedTurns = session.messages
         if (!hasTurnMeta && session.nodes.length > 0) {
@@ -573,6 +592,15 @@ export function LearningChat() {
         sourcesRef.current = loadedSources
         setSources(loadedSources)
         setReady(true)
+        if (loadedProgram?.activeCourseId) {
+          const lastLesson = [...loadedTurns]
+            .reverse()
+            .find((t) => t.role === "assistant" && t.meta?.programLesson)
+          maybePrefetchForLesson(
+            loadedProgram.activeCourseId,
+            lastLesson?.meta?.programLesson?.lessonIndex ?? 0
+          )
+        }
 
         if (shouldResume) {
           resumedForSessionRef.current = session.id
@@ -672,14 +700,144 @@ export function LearningChat() {
           evidence: savedEvidence,
         }),
         ...(existing?.customTitle ? { customTitle: true } : {}),
-        // A saved program stays exactly as the learner last approved it.
-        ...(existing?.program ? { program: existing.program } : {}),
+        // A saved program stays as approved. Course writing updates it through
+        // saveProgramToSession; chat questions never touch it.
+        ...(programRef.current || existing?.program
+          ? { program: (programRef.current ?? existing?.program)! }
+          : {}),
       }
       saveSession(session)
+      sessionIdRef.current = idToUse
       return idToUse
     },
     []
   )
+
+  const saveProgramToSession = (next: ProgramPlan): ProgramPlan => {
+    const stamped = { ...next, updatedAt: Date.now() }
+    programRef.current = stamped
+    setProgram(stamped)
+    const id = sessionIdRef.current
+    if (id) {
+      const existing = getSession(id)
+      if (existing) saveSession({ ...existing, program: stamped, updatedAt: Date.now() })
+    }
+    return stamped
+  }
+
+  async function writeProgramCourse(courseId: string) {
+    const current = programRef.current
+    if (!current || writingCoursesRef.current.has(courseId)) return null
+    const title = current.courses.find((c) => c.id === courseId)?.title ?? "course"
+    writingCoursesRef.current.add(courseId)
+    setCourseLines((prev) => ({ ...prev, [courseId]: `Writing ${title}…` }))
+    try {
+      const result = await writeCourseWith({
+        program: current,
+        courseId,
+        getProgram: () => programRef.current ?? current,
+        onProgress: (line) => setCourseLines((prev) => ({ ...prev, [courseId]: line })),
+        onProgram: (next) => saveProgramToSession(next),
+      })
+      if (!result.ok) {
+        setNotice("The course check found thin parts. Open the course plan to see what needs more depth.")
+      }
+      return result
+    } catch (err: any) {
+      setNotice(err?.message || "Could not write that course.")
+      return null
+    } finally {
+      writingCoursesRef.current.delete(courseId)
+      setCourseLines((prev) => {
+        const next = { ...prev }
+        delete next[courseId]
+        return next
+      })
+    }
+  }
+
+  function maybePrefetchForLesson(courseId: string, lessonIndex: number) {
+    const current = programRef.current
+    if (!current) return
+    const target = prefetchTargets(current, courseId, lessonIndex)
+    if (target.lessonIndex !== null) {
+      if (!writingCoursesRef.current.has(courseId)) void writeProgramCourse(courseId)
+    } else if (target.courseId) {
+      if (!writingCoursesRef.current.has(target.courseId)) void writeProgramCourse(target.courseId)
+    }
+  }
+
+  async function advanceProgramLesson(history: ChatTurn[]): Promise<boolean> {
+    const current = programRef.current
+    if (!current) return false
+    const lastTurn = [...history]
+      .reverse()
+      .find((t) => t.role === "assistant" && t.meta?.programLesson)
+    const marker =
+      lastTurn?.meta?.programLesson ??
+      (current.activeCourseId
+        ? { courseId: current.activeCourseId, lessonIndex: lessonState.checkNode ?? 0 }
+        : null)
+    if (!marker) return false
+    const found = findCourse(current, marker.courseId)
+    if (!found) return false
+    let nextProgram = current
+    let course = found.course
+    const nextIndex = marker.lessonIndex + 1
+
+    if (nextIndex >= (course.lessons?.length ?? 0)) {
+      const nextId = nextCourseId(current, course.id)
+      if (!nextId) {
+        setNotice("You reached the end of your program.")
+        return true
+      }
+      let nextCourse = findCourse(current, nextId)?.course
+      if (!nextCourse) return true
+      if (nextCourse.status !== "ready" || !(nextCourse.lessons?.length)) {
+        setStageLine(`Writing ${nextCourse.title}…`)
+        setIsLoading(true)
+        await writeProgramCourse(nextId)
+        nextProgram = programRef.current ?? nextProgram
+        nextCourse = findCourse(nextProgram, nextId)?.course ?? nextCourse
+      }
+      if (nextCourse.status !== "ready" || !(nextCourse.lessons?.length)) {
+        setNotice("The next course did not pass the course check. Open the course plan to see what is thin.")
+        return true
+      }
+      nextProgram = { ...nextProgram, activeCourseId: nextId }
+      saveProgramToSession(nextProgram)
+      const turn = buildLessonTurn(nextProgram, nextCourse, 0)
+      const nextTurns = [...history, turn]
+      const nextState = deriveState(nextTurns)
+      setTurns(nextTurns)
+      setLessonState(nextState)
+      setFlow(null)
+      persist(sessionIdRef.current, nextTurns, nextState, evidence, { flow: null })
+      maybePrefetchForLesson(nextId, 0)
+      return true
+    }
+
+    if (!course.lessons?.[nextIndex]) {
+      setStageLine(`Writing the next lesson of ${course.title}…`)
+      setIsLoading(true)
+      await writeProgramCourse(course.id)
+      nextProgram = programRef.current ?? nextProgram
+      course = findCourse(nextProgram, course.id)?.course ?? course
+    }
+    if (!course.lessons?.[nextIndex]) {
+      setNotice("The next lesson is not ready yet. Open the course plan to write this course.")
+      return true
+    }
+    const turn = buildLessonTurn(nextProgram, course, nextIndex, lessonState.nodes)
+    const nextTurns = [...history, turn]
+    const nextState = deriveState(nextTurns)
+    setTurns(nextTurns)
+    setLessonState(nextState)
+    setFlow(null)
+    persist(sessionIdRef.current, nextTurns, nextState, evidence, { flow: null })
+    maybePrefetchForLesson(course.id, nextIndex)
+    return true
+  }
 
   const cancelPrefetch = () => {
     prefetchAbortRef.current?.abort()
@@ -1078,6 +1236,11 @@ export function LearningChat() {
     let { text, meta } = splitTeacherReply(raw)
     if (options.injectMeta) meta = { ...meta, ...options.injectMeta }
 
+    // A neutral checking or result reply must not carry a quick check or task forward.
+    if (meta.phase === "checking" || isResultWord(meta.resultWord)) {
+      meta = { ...meta, quickCheck: undefined, checkTask: undefined, diagram: undefined }
+    }
+
     // A result only counts after the learner has picked a confidence.
     // If the teacher tries to judge early, keep the check open and hide it.
     if (options.allowResult !== true) {
@@ -1098,6 +1261,37 @@ export function LearningChat() {
       } else if (meta.phase === "result") {
         meta = { ...meta, phase: "checking" }
       }
+    }
+
+    // A graded result closes the check even when the lesson model left its
+    // check-phase fields behind or wrote the move lines as visible text.
+    if (isResultWord(meta.resultWord)) {
+      const parsedMoves = text.match(/\*\*nextMoves\*\*:\s*\[([^\]]+)\]/i)
+      const moveIds = ["another_way", "worked_example", "try_again", "next_node"] as const
+      type MoveId = (typeof moveIds)[number]
+      const visibleMoves = parsedMoves
+        ? ((parsedMoves[1].match(/[a-z_]+/g) ?? []).filter((m) =>
+            (moveIds as readonly string[]).includes(m)
+          ) as MoveId[])
+        : undefined
+      const parsedRecommended = text.match(/\*\*recommendedMove\*\*:\s*([a-z_]+)/i)?.[1]
+      const recommendedMove = parsedRecommended && (moveIds as readonly string[]).includes(parsedRecommended)
+        ? (parsedRecommended as MoveId)
+        : undefined
+      const parsedReason = text.match(/\*\*recommendedReason\*\*:\s*(.+)/i)
+      meta = {
+        ...meta,
+        phase: "result",
+        quickCheck: undefined,
+        checkTask: undefined,
+        diagram: undefined,
+        nextMoves: meta.nextMoves?.length ? meta.nextMoves : visibleMoves,
+        recommendedMove: meta.recommendedMove ?? recommendedMove,
+        recommendedReason: meta.recommendedReason ?? parsedReason?.[1]?.trim(),
+      }
+      text = text
+        .replace(/^\s*\*\*(?:nextMoves|recommendedMove|recommendedReason)\*\*:.*(?:\r?\n|$)/gim, "")
+        .trimEnd()
     }
 
     const nextTurns: ChatTurn[] = [...historyBefore, { role: "assistant", content: text, meta }]
@@ -1149,8 +1343,9 @@ export function LearningChat() {
       window.history.replaceState(null, "", `/?session=${savedId}`)
     }
 
-    // Pre-build the next node's lesson when a lesson is shown.
-    if (!options.preserveNodes && !nextFlow && nextState.phase !== "result") {
+    // Pre-build the next node's lesson when a lesson is shown. Course lessons
+    // use the course-level writer instead, never the free-form AI prefetch.
+    if (!programRef.current && !options.preserveNodes && !nextFlow && nextState.phase !== "result") {
       const lastTurn = nextTurns[nextTurns.length - 1]
       const lastMeta = lastTurn?.meta
       if (
@@ -1694,6 +1889,9 @@ export function LearningChat() {
         const turn = turns[i]
         if (turn.role !== "assistant") continue
         if (turn.meta?.aside) continue
+        // A checking or result reply is not a new lesson, even if it carries a
+        // leftover quick check from the teacher model.
+        if (turn.meta?.phase === "checking" || turn.meta?.resultWord) continue
         return quickCheckPending(turn.meta)
       }
       return false
@@ -1701,7 +1899,8 @@ export function LearningChat() {
     const hasConvo = turns.length > 0
 
     // Free-form asks inside a lesson: answer without moving the lesson.
-    if (hasConvo && (quickPending || !checkBefore.open || isFreeFormAsk(text))) {
+    // A pressed next-move button (such as Next node) is never a free-form ask.
+    if (hasConvo && !options.nextMove && (quickPending || !checkBefore.open || isFreeFormAsk(text))) {
       const userTurn: ChatTurn = { role: "user", content: text, meta: { aside: true } }
       const history: ChatTurn[] = [...turns, userTurn]
       setTurns(history)
@@ -1800,6 +1999,11 @@ export function LearningChat() {
     }
 
     try {
+      if (options.nextMove === "next_node" && programRef.current) {
+        setStageLine("Opening the next lesson…")
+        const handled = await advanceProgramLesson(history)
+        if (handled) return
+      }
       if (options.nextMove === "next_node") {
         const cached = prefetchRef.current
         prefetchRef.current = null
@@ -2248,6 +2452,7 @@ export function LearningChat() {
       const turn = turns[i]
       if (turn.role === "assistant") {
         if (turn.meta?.aside) continue
+        if (turn.meta?.phase === "checking" || turn.meta?.resultWord) continue
         return quickCheckPending(turn.meta) ? i : -1
       }
     }
@@ -2369,6 +2574,9 @@ export function LearningChat() {
             })
             window.history.replaceState(null, "", `/?session=${id}`)
             stopSpeaking()
+            sessionIdRef.current = id
+            programRef.current = session.program ?? null
+            setProgram(session.program ?? null)
             setSessionId(id)
             setTurns(session.messages)
             setLessonState(derived)
@@ -2385,6 +2593,8 @@ export function LearningChat() {
             setShowProgramBuilder(false)
             setProgramSessionId(null)
             setReady(true)
+            const activeId = session.program?.activeCourseId
+            if (activeId) maybePrefetchForLesson(activeId, 0)
           }}
         />
       ) : (
@@ -2427,6 +2637,34 @@ export function LearningChat() {
               </div>
             )}
           </div>
+
+          {program && (
+            <div className="border-b border-line px-4 py-2 lg:hidden">
+              <details>
+                <summary className="cursor-pointer text-[13px] text-cream">
+                  Course plan · {program.courses.length} courses
+                </summary>
+                <div className="mt-2 max-h-72 overflow-y-auto">
+                  <ProgramCoursesPanel
+                    program={program}
+                    activeCourseId={program.activeCourseId}
+                    courseLines={courseLines}
+                    onWrite={(courseId) => void writeProgramCourse(courseId)}
+                  />
+                </div>
+              </details>
+            </div>
+          )}
+          {Object.keys(courseLines).length > 0 && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="course-writing-line"
+              className="border-b border-line bg-night-2 px-4 py-2 text-[13px] text-cream-muted md:px-6"
+            >
+              {Object.values(courseLines)[0]}
+            </div>
+          )}
 
           {/* The path: current node large, the one before and after small. */}
           {hasNodes && (
@@ -3076,6 +3314,16 @@ export function LearningChat() {
 
         {/* Wide screens: calm mastery path side panel */}
         <aside className="hidden min-h-0 overflow-y-auto pb-1 lg:block">
+          {program && (
+            <div className="mb-3">
+              <ProgramCoursesPanel
+                program={program}
+                activeCourseId={program.activeCourseId}
+                courseLines={courseLines}
+                onWrite={(courseId) => void writeProgramCourse(courseId)}
+              />
+            </div>
+          )}
           <MasteryPathPanel
             nodes={lessonState.nodes}
             currentIndex={currentIndex}

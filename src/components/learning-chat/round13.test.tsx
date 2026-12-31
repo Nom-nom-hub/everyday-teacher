@@ -62,6 +62,36 @@ function stageJson(body: any): string {
         },
       })
     }
+    case "lesson": {
+      const moduleTitle = body.moduleTitle || "Lesson"
+      return JSON.stringify({
+        lesson: {
+          title: moduleTitle,
+          objective: `By the end, you can explain ${moduleTitle}.`,
+          prerequisites: "You need basic algebra.",
+          introduction: "This lesson introduces the idea step by step.",
+          explanation: "This is a clear explanation with enough words to teach the idea in plain words for a beginner learner in this course.",
+          workedExample: "Use 12 V and 4 ohms: I = 12 / 4 = 3 A. So 3 amperes flow in the circuit.",
+          diagram: {
+            kind: "steps",
+            title: "Steps",
+            items: [{ label: "Voltage", detail: "12 V" }, { label: "Resistance", detail: "4 ohm" }],
+          },
+          guidedPractice: "Try 9 V and 3 ohms: 9 / 3 = 3 A.",
+          independentPractice: "Try 6 V and 2 ohms.",
+          knowledgeCheck: {
+            question: "What is the unit of current?",
+            options: ["Ampere", "Volt", "Ohm"],
+            answer: 0,
+            feedback: "Current is measured in amperes.",
+          },
+          mistakes: ["Mixing up volts and ohms.", "Leaving out the unit."],
+          summary: "Ohm's law links voltage, current and resistance.",
+          furtherReading: ["Floyd — Principles of Electric Circuits"],
+          evidenceTask: "Explain how to find current from voltage and resistance.",
+        },
+      })
+    }
     default:
       return "{}"
   }
@@ -71,7 +101,7 @@ const savedProgram: ProgramPlan = {
   id: "p1",
   goal: { subject: "Electrical engineering", startLevel: "beginner", targetLevel: "professional", why: "", time: "" },
   research: [{ area: "Circuits", standards: ["IEEE"] }],
-  courses: outlineCourses.map((c) => ({ ...c, objective: undefined })) as any,
+  courses: outlineCourses.map((c) => ({ ...c, lessons: [], status: "not_written" })) as any,
   order: outlineCourses.map((c) => c.id),
   rejected: [],
   placement: { questions: placementQuestions, result: null },
@@ -174,13 +204,17 @@ describe("Round 13 curriculum builder", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check placement" }))
     expect(loadSessions()[0].program?.placement.result).toMatchObject({ score: 3, passed: true, startCourseId: "c2" })
 
-    // Start now creates the lesson session at course 2, not course 1.
+    // Start now writes course 2 first (placement skipped course 1) and opens lesson 1.
     fireEvent.click(screen.getByTestId("program-start"))
-    expect(onStarted).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(1), { timeout: 4000 })
     const started = getSession(onStarted.mock.calls[0][0])
     expect(started?.messages[0].content).toContain("Course 2")
-    expect(started?.messages[0].content).toContain("Lesson bodies are not written yet")
+    expect(started?.messages[0].content).toContain("Lesson 1 of 2")
+    expect(started?.messages[0].content).toContain("What you will be able to do")
     expect(started?.program?.placement.result?.passed).toBe(true)
+    expect(started?.program?.activeCourseId).toBe("c2")
+    expect(started?.program?.courses.find((c) => c.id === "c2")?.status).toBe("ready")
+    expect(calls.some((c) => c.programStage === "lesson" && c.course.id === "c2")).toBe(true)
   })
 
   it("a later chat question never rewrites the saved plan", async () => {

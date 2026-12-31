@@ -202,6 +202,49 @@ describe('evidence check', () => {
     ]
     expect(getCheckProgress(turns).open).toBe(false)
   })
+
+  it('ignores a leftover quick check on a checking or result reply', () => {
+    const lessonTurn: ChatTurn = {
+      role: 'assistant',
+      content: 'Lesson',
+      meta: {
+        phase: 'check',
+        checkNode: 0,
+        quickCheck: { question: '1 + 1?', options: ['1', '2'], answer: 1, feedback: 'Two.' },
+        quickCheckChoice: 1,
+      },
+    }
+    const turns: ChatTurn[] = [
+      lessonTurn,
+      { role: 'user', content: '2' },
+      {
+        role: 'assistant',
+        content: 'Now explain your reasoning.',
+        meta: {
+          phase: 'checking',
+          checkNode: 0,
+          quickCheck: { question: '1 + 1?', options: ['1', '2'], answer: 1, feedback: 'Two.' },
+        },
+      },
+      { role: 'user', content: 'One plus one is two.' },
+    ]
+    expect(getCheckProgress(turns).stage).toBe('confidence')
+    const withResult: ChatTurn[] = [
+      ...turns,
+      { role: 'user', content: 'Confidence: High' },
+      {
+        role: 'assistant',
+        content: '**Result: Solid**',
+        meta: {
+          phase: 'result',
+          checkNode: 0,
+          resultWord: 'Solid',
+          quickCheck: { question: '1 + 1?', options: ['1', '2'], answer: 1, feedback: 'Two.' },
+        },
+      },
+    ]
+    expect(getCheckProgress(withResult).open).toBe(false)
+  })
 })
 
 describe('Regenerate keeps the first answer', () => {

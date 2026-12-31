@@ -3,6 +3,14 @@
 
 import type { MasteryNode } from "@/lib/mastery"
 import type { ChatTurn } from "@/lib/sessions"
+import {
+  normalizeCourseLessons,
+  normalizeCourseQA,
+  normalizeCourseStatus,
+  type CourseStatus,
+  type ProgramLesson,
+  type ProgramQA,
+} from "./course"
 
 export const PROGRAM_STAGE_ORDER = [
   "goal",
@@ -57,6 +65,10 @@ export interface ProgramCourse {
   prerequisites: string[]
   optional: boolean
   objective?: string
+  lessons?: ProgramLesson[]
+  status?: CourseStatus
+  qa?: ProgramQA
+  teacherVoice?: string
 }
 
 export interface ProgramRejectedCourse {
@@ -93,6 +105,7 @@ export interface ProgramPlan {
     result: PlacementResult | null
   }
   pace: number
+  activeCourseId?: string
   createdAt: number
   updatedAt: number
 }
@@ -158,17 +171,24 @@ export function normalizeCourse(input: any, fallbackIndex: number): ProgramCours
         .filter(Boolean)
         .slice(0, 6)
     : []
+  const courseModules = modules.length ? modules : ["Not yet written"]
   const course: ProgramCourse = {
     id: clean(input.id, 40) || makeCourseId(fallbackIndex),
     title,
     scope: clean(input.scope, 260) || "A short description will be added.",
     level,
-    modules: modules.length ? modules : ["Not yet written"],
+    modules: courseModules,
     prerequisites,
     optional: input.optional === true,
+    lessons: normalizeCourseLessons(input.lessons, courseModules),
+    status: normalizeCourseStatus(input.status),
   }
   const objective = clean(input.objective, 260)
   if (objective) course.objective = objective
+  const qa = normalizeCourseQA(input.qa)
+  if (qa) course.qa = qa
+  const teacherVoice = clean(input.teacherVoice, 220)
+  if (teacherVoice) course.teacherVoice = teacherVoice
   return course
 }
 
@@ -294,6 +314,9 @@ export function normalizeProgram(input: any): ProgramPlan | null {
       result: placementResult,
     },
     pace,
+    ...(typeof input.activeCourseId === "string" && courses.some((c) => c.id === input.activeCourseId)
+      ? { activeCourseId: input.activeCourseId }
+      : {}),
     createdAt: typeof input.createdAt === "number" ? input.createdAt : now,
     updatedAt: typeof input.updatedAt === "number" ? input.updatedAt : now,
   }
