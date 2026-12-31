@@ -422,7 +422,152 @@ export function buildLessonTurn(
   }
 }
 
-export interface LessonRequestContext {
+export interface CourseOutlineModule {
+  index: number
+  title: string
+  objective: string
+  status: "written" | "remaining"
+}
+
+export interface WrittenCourseContext {
+  id: string
+  title: string
+  scope: string
+  lessons: string[]
+}
+
+export interface LessonFixedContext {
+  moduleObjective: string
+  courseOutline: {
+    id: string
+    title: string
+    scope: string
+    level: string
+    modules: CourseOutlineModule[]
+  }
+  remainingModules: { index: number; title: string; objective: string }[]
+  coursesAlreadyWritten: WrittenCourseContext[]
+}
+
+export function moduleObjectiveFor(course: ProgramCourse, moduleTitle: string, moduleIndex: number): string {
+  const action = course.level === "professional" ? "apply" : course.level === "beginner" ? "describe and use" : "explain and apply"
+  const fullScope = course.scope.trim().replace(/\s+/g, " ")
+  const shortScope =
+    fullScope.length > 80 ? `${fullScope.slice(0, 77).replace(/\s+\S*$/, "")}…` : fullScope
+  const scope = shortScope ? ` within ${shortScope}` : ""
+  const line = `By the end, you can ${action} ${moduleTitle}${scope} (${course.title}, module ${moduleIndex + 1}).`
+  return line.length > 300 ? `${line.slice(0, 297).replace(/\s+\S*$/, "")}…` : line
+}
+
+// Fixed context sent with every lesson request: the whole course outline,
+// the modules still missing, and the courses already written.
+export function buildLessonContext(
+  program: ProgramPlan,
+  course: ProgramCourse,
+  moduleIndex: number
+): LessonFixedContext {
+  const modules: CourseOutlineModule[] = course.modules.map((title, index) => ({
+    index,
+    title,
+    objective: moduleObjectiveFor(course, title, index),
+    status: index < moduleIndex ? "written" : "remaining",
+  }))
+  const courseAt = program.courses.findIndex((c) => c.id === course.id)
+  const coursesAlreadyWritten: WrittenCourseContext[] = program.courses
+    .filter((c, index) => c.id !== course.id && (courseAt < 0 || index < courseAt) && c.status === "ready")
+    .map((c) => ({
+      id: c.id,
+      title: c.title,
+      scope: c.scope,
+      lessons: (c.lessons ?? []).map((lesson) => lesson.title),
+    }))
+  return {
+    moduleObjective:
+      modules[moduleIndex]?.objective ??
+      `By the end, you can explain ${course.modules[moduleIndex] ?? course.title}.`,
+    courseOutline: {
+      id: course.id,
+      title: course.title,
+      scope: course.scope,
+      level: course.level,
+      modules,
+    },
+    remainingModules: modules
+      .filter((m) => m.index >= moduleIndex)
+      .map((m) => ({ index: m.index, title: m.title, objective: m.objective })),
+    coursesAlreadyWritten,
+  }
+}
+
+// Writer-side checks, separate from the course QA gate. A lesson that fails
+// these is rewritten once before the whole course goes to QA.
+function lessonProblems(lesson: ProgramLesson, moduleTitle: string, prior: ProgramLesson[]): ProgramQAQIssue[] {
+  const problems: ProgramQAQIssue[] = []
+  const add = (code: ProgramQAQIssue["code"], message: string) => {
+    if (!problems.some((p) => p.message === message)) problems.push({ code, message })
+  }
+  const label = moduleTitle
+  if (lesson.objective.trim().length < 8) {
+    add("missing_objective", `Lesson for module "${label}" needs a measurable objective that starts with "By the end, you can ...".`)
+  }
+  if (
+    !lesson.knowledgeCheck ||
+    !lesson.knowledgeCheck.question.trim() ||
+    lesson.knowledgeCheck.options.length < 2 ||
+    typeof lesson.knowledgeCheck.answer !== "number" ||
+    !lesson.knowledgeCheck.feedback?.trim()
+  ) {
+    add(
+      "missing_check",
+      `Lesson for module "${label}" needs a knowledgeCheck with the answer and feedback explaining why the answer is right.`
+    )
+  }
+  if (!lesson.evidenceTask.trim()) {
+    add("missing_check", `Lesson for module "${label}" needs an evidenceTask in the learner's own words.`)
+  }
+  if (!lesson.prerequisites.trim()) {
+    add("missing_section", `Lesson for module "${label}" must say what the learner needs to know first.`)
+  }
+  if (!lesson.introduction.trim()) {
+    add("missing_section", `Lesson for module "${label}" needs an introduction.`)
+  }
+  if (lesson.explanation.trim().length < 40) {
+    add("missing_section", `Lesson for module "${label}" needs a plain-words explanation.`)
+  }
+  if (!lesson.workedExample.trim()) {
+    add("missing_section", `Lesson for module "${label}" needs a worked example with real numbers or details.`)
+  }
+  if (!lesson.guidedPractice.trim()) {
+    add("missing_section", `Lesson for module "${label}" needs guided practice.`)
+  }
+  if (!lesson.independentPractice.trim()) {
+    add("missing_section", `Lesson for module "${label}" needs independent practice.`)
+  }
+  if (lesson.mistakes.filter(Boolean).length < 2) {
+    add("missing_section", `Lesson for module "${label}" needs two common mistakes.`)
+  }
+  if (!lesson.summary.trim()) {
+    add("missing_section", `Lesson for module "${label}" needs a short summary.`)
+  }
+  if (!lesson.diagram) {
+    add("bad_diagram", `Lesson for module "${label}" needs a diagram with parts or steps.`)
+  }
+  if (lesson.furtherReading.filter(validReading).length === 0) {
+    add("thin_reading", `Lesson for module "${label}" needs a real named reading source.`)
+  }
+  if (prior.some((p) => p.title.trim().toLowerCase() === lesson.title.trim().toLowerCase())) {
+    add("duplicate_lesson", `Lesson for module "${label}" repeats an earlier title; write it about module "${label}" only.`)
+  }
+  if (
+    lesson.objective.trim() &&
+    prior.some((p) => p.objective.trim().toLowerCase() === lesson.objective.trim().toLowerCase())
+  ) {
+    add("duplicate_lesson", `Lesson for module "${label}" repeats an earlier objective; teach module "${label}" instead.`)
+  }
+  return problems
+}
+
+export interface LessonRequestContext extends Partial<LessonFixedContext> {
   program: ProgramPlan
   course: ProgramCourse
   moduleIndex: number
@@ -434,6 +579,7 @@ export interface LessonRequestContext {
 
 export async function requestCourseLesson(ctx: LessonRequestContext): Promise<any> {
   const { loadAIConfig, loadLearnerProfile } = await import("@/lib/ai/client-config")
+  const fixed = buildLessonContext(ctx.program, ctx.course, ctx.moduleIndex)
   const res = await fetch("/api/advisor", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -445,9 +591,13 @@ export async function requestCourseLesson(ctx: LessonRequestContext): Promise<an
       courseTitles: ctx.program.courses.map((c) => c.title),
       moduleIndex: ctx.moduleIndex,
       moduleTitle: ctx.moduleTitle,
+      moduleObjective: ctx.moduleObjective ?? fixed.moduleObjective,
+      courseOutline: ctx.courseOutline ?? fixed.courseOutline,
+      remainingModules: ctx.remainingModules ?? fixed.remainingModules,
+      coursesAlreadyWritten: ctx.coursesAlreadyWritten ?? fixed.coursesAlreadyWritten,
       lessonIndex: ctx.moduleIndex,
       lessonTitles: ctx.course.lessons?.map((l) => l.title) ?? [],
-      previousLessons: ctx.previous.map((l) => ({ title: l.title, objective: l.objective })),
+      previousLessons: ctx.previous.map((l) => ({ title: l.title, objective: l.objective, module: l.module })),
       teacherVoice: ctx.course.teacherVoice || teacherVoiceFor(ctx.program.goal.subject, ctx.course.title),
       attempt: ctx.attempt,
       qaFeedback: ctx.feedback.map((issue) => issue.message),
@@ -550,22 +700,50 @@ export async function writeCourseWith(options: WriteCourseOptions): Promise<Writ
       options.onProgress?.(
         `Writing Course ${originalFound.index + 1}: lesson ${i + 1} of ${original.modules.length} — ${moduleTitle}`
       )
+      const courseNow = { ...original, teacherVoice: voice }
+      const fixed = buildLessonContext(getLatest(), courseNow, i)
       let raw: any = null
       try {
         raw = await request({
           program: getLatest(),
-          course: { ...original, teacherVoice: voice },
+          course: courseNow,
           moduleIndex: i,
           moduleTitle,
           attempt,
           feedback,
           previous: lessons,
+          ...fixed,
         })
       } catch (err) {
         raw = null
         void err
       }
-      const lesson = normalizeProgramLesson(raw, moduleTitle, i)
+      let lesson: ProgramLesson = { ...normalizeProgramLesson(raw, moduleTitle, i), module: moduleTitle }
+      const firstProblems = lessonProblems(lesson, moduleTitle, lessons)
+      if (firstProblems.length > 0) {
+        // Rewrite this lesson once with its own module context before the
+        // course goes to QA. This keeps late lessons as complete as the first.
+        let retryRaw: any = null
+        try {
+          retryRaw = await request({
+            program: getLatest(),
+            course: courseNow,
+            moduleIndex: i,
+            moduleTitle,
+            attempt,
+            feedback: [...feedback, ...firstProblems],
+            previous: lessons,
+            ...buildLessonContext(getLatest(), courseNow, i),
+          })
+        } catch (err) {
+          retryRaw = null
+          void err
+        }
+        const retryLesson: ProgramLesson = { ...normalizeProgramLesson(retryRaw, moduleTitle, i), module: moduleTitle }
+        if (lessonProblems(retryLesson, moduleTitle, lessons).length <= firstProblems.length) {
+          lesson = retryLesson
+        }
+      }
       lessons.push(lesson)
       commitCourse(
         patchCourse(getLatest(), original.id, {

@@ -725,7 +725,7 @@ export function LearningChat() {
     return stamped
   }
 
-  async function writeProgramCourse(courseId: string) {
+  async function writeProgramCourse(courseId: string, options: { quiet?: boolean } = {}) {
     const current = programRef.current
     if (!current || writingCoursesRef.current.has(courseId)) return null
     const title = current.courses.find((c) => c.id === courseId)?.title ?? "course"
@@ -739,12 +739,12 @@ export function LearningChat() {
         onProgress: (line) => setCourseLines((prev) => ({ ...prev, [courseId]: line })),
         onProgram: (next) => saveProgramToSession(next),
       })
-      if (!result.ok) {
+      if (!result.ok && !options.quiet) {
         setNotice("The course check found thin parts. Open the course plan to see what needs more depth.")
       }
       return result
     } catch (err: any) {
-      setNotice(err?.message || "Could not write that course.")
+      if (!options.quiet) setNotice(err?.message || "Could not write that course.")
       return null
     } finally {
       writingCoursesRef.current.delete(courseId)
@@ -761,9 +761,9 @@ export function LearningChat() {
     if (!current) return
     const target = prefetchTargets(current, courseId, lessonIndex)
     if (target.lessonIndex !== null) {
-      if (!writingCoursesRef.current.has(courseId)) void writeProgramCourse(courseId)
+      if (!writingCoursesRef.current.has(courseId)) void writeProgramCourse(courseId, { quiet: true })
     } else if (target.courseId) {
-      if (!writingCoursesRef.current.has(target.courseId)) void writeProgramCourse(target.courseId)
+      if (!writingCoursesRef.current.has(target.courseId)) void writeProgramCourse(target.courseId, { quiet: true })
     }
   }
 
@@ -2655,17 +2655,7 @@ export function LearningChat() {
               </details>
             </div>
           )}
-          {Object.keys(courseLines).length > 0 && (
-            <div
-              role="status"
-              aria-live="polite"
-              data-testid="course-writing-line"
-              className="border-b border-line bg-night-2 px-4 py-2 text-[13px] text-cream-muted md:px-6"
-            >
-              {Object.values(courseLines)[0]}
-            </div>
-          )}
-
+          {/* Background writing stays in the course card, never in the reading area. */}
           {/* The path: current node large, the one before and after small. */}
           {hasNodes && (
             <LessonPathHeader

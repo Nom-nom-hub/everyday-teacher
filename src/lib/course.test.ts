@@ -104,6 +104,17 @@ describe("course QA gate", () => {
     expect(result.issues.some((i) => i.code === "missing_check")).toBe(true)
   })
 
+  it("still fails a late lesson with no knowledge check", () => {
+    const modules = ["A", "B", "C", "D", "E", "F"]
+    const lessons = modules.map((m, i) => validLesson(m, m, i))
+    lessons[5] = { ...lessons[5], knowledgeCheck: undefined }
+    const result = validateCourse(makeCourse({ modules, lessons }))
+    expect(result.ok).toBe(false)
+    expect(
+      result.issues.some((i) => i.code === "missing_check" && i.message.includes("\"F\""))
+    ).toBe(true)
+  })
+
   it("fails an order assumption, duplicate lessons, a thin reading list and a missing diagram", () => {
     const first = validLesson("Voltage and current", "Voltage and current", 0)
     const second = validLesson("Ohm's law", "Ohm's law", 1)
@@ -208,7 +219,7 @@ describe("rewritten-course isolation and writer", () => {
       return validLesson("A", "A", 0)
     })
     const result = await writeCourseWith({ program, courseId: "c1", requestLesson })
-    expect(calls).toBe(2)
+    expect(calls).toBe(3)
     expect(result.ok).toBe(true)
     expect(result.attempts).toBe(2)
     expect(result.course.qa?.attempts).toBe(2)
@@ -223,12 +234,68 @@ describe("rewritten-course isolation and writer", () => {
       return { ...validLesson("A", "A", 0), knowledgeCheck: undefined }
     })
     const result = await writeCourseWith({ program, courseId: "c1", requestLesson })
-    expect(calls).toBe(2)
+    expect(calls).toBe(4)
     expect(result.ok).toBe(false)
     expect(result.course.status).toBe("thin")
     expect(result.course.lessons).toEqual([])
     expect(result.course.qa?.issues.some((i) => i.message.includes("no knowledge check"))).toBe(true)
     expect(result.qa.issues.length).toBeGreaterThan(0)
+  })
+
+  it("keeps fixed course context and the module objective for every lesson", async () => {
+    const c1 = makeCourse({
+      id: "c1",
+      title: "Foundations",
+      modules: ["Voltage", "Current"],
+      lessons: [validLesson("Voltage", "Voltage", 0), validLesson("Current", "Current", 1)],
+    })
+    const c2 = makeCourse({
+      id: "c2",
+      title: "Analysis",
+      scope: "Circuit analysis with loops and nodes.",
+      modules: ["Loops", "Nodes", "Power"],
+      lessons: [],
+      status: "not_written",
+      qa: undefined,
+    })
+    const program = makeProgram([c1, c2])
+    const seen: any[] = []
+    const requestLesson = vi.fn(async (ctx: any) => {
+      seen.push({ ...ctx, previous: ctx.previous.map((l: any) => ({ ...l })) })
+      return validLesson(ctx.moduleTitle, ctx.moduleTitle, ctx.moduleIndex)
+    })
+    const result = await writeCourseWith({ program, courseId: "c2", requestLesson })
+    expect(result.ok).toBe(true)
+    expect(seen).toHaveLength(3)
+    seen.forEach((ctx, index) => {
+      expect(ctx.moduleTitle).toBe(["Loops", "Nodes", "Power"][index])
+      expect(ctx.courseOutline.modules.map((m: any) => m.title)).toEqual(["Loops", "Nodes", "Power"])
+      expect(ctx.remainingModules.map((m: any) => m.title)).toEqual(["Loops", "Nodes", "Power"].slice(index))
+      expect(ctx.moduleObjective).toContain(ctx.moduleTitle)
+      expect(ctx.coursesAlreadyWritten.map((c: any) => c.id)).toEqual(["c1"])
+      expect(ctx.previous.map((l: any) => l.module)).toEqual(["Loops", "Nodes", "Power"].slice(0, index))
+    })
+  })
+
+  it("rewrites a late lesson that lost its knowledge check before QA", async () => {
+    const modules = ["A", "B", "C", "D", "E", "F"]
+    const course = makeCourse({ modules, lessons: [], status: "not_written", qa: undefined })
+    const program = makeProgram([course])
+    let calls = 0
+    let repaired = false
+    const requestLesson = vi.fn(async (ctx: any) => {
+      calls++
+      if (ctx.moduleIndex === 5 && !ctx.feedback.some((f: any) => f.message.includes("knowledgeCheck"))) {
+        return { ...validLesson(ctx.moduleTitle, ctx.moduleTitle, ctx.moduleIndex), knowledgeCheck: undefined }
+      }
+      if (ctx.moduleIndex === 5) repaired = true
+      return validLesson(ctx.moduleTitle, ctx.moduleTitle, ctx.moduleIndex)
+    })
+    const result = await writeCourseWith({ program, courseId: "c1", requestLesson })
+    expect(result.ok).toBe(true)
+    expect(result.attempts).toBe(1)
+    expect(calls).toBe(7)
+    expect(repaired).toBe(true)
   })
 
   it("uses the teacher voice of the field", () => {
