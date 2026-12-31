@@ -83,9 +83,9 @@ export default function ReviewPage() {
 
   return (
     <PageShell
-      eyebrow="Revision"
-      title="Revision"
-      description="Open items to revise, and saved cards to keep fresh. Nothing here is a score."
+      eyebrow="Spaced review"
+      title="Review"
+      description="Open items to revise, then saved cards to keep fresh. Nothing here is a score."
       actions={
         <span className="badge h-11 px-4">
           {loaded ? `${openItems.length} open · ${totalCards} saved` : "Loading"}

@@ -12,6 +12,7 @@ import {
   type TeacherMeta,
 } from "./mastery"
 import { nextReturnDueAt } from "./revision"
+import { normalizeSources, type SourceDoc } from "./sources"
 
 export { nextReturnDueAt }
 
@@ -60,6 +61,8 @@ export interface LearningSession {
   returnDueAt?: number | null
   // An in-progress spaced return or revision on one node.
   flow?: LearningFlow | null
+  // Learner's own sources for this topic, kept in this browser.
+  sources?: SourceDoc[]
 }
 
 // Topic title from the first learner message. Cut at a word boundary so a
@@ -215,6 +218,7 @@ function normalizeSession(s: any): LearningSession | null {
     resumeDone: Boolean(s.resumeDone),
     returnDueAt,
     flow: normalizeFlow(s.flow),
+    sources: normalizeSources(s.sources),
   }
 }
 

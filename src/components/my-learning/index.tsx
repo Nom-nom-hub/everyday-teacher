@@ -48,8 +48,8 @@ export function MyLearningDashboard() {
       actions={
         <>
           {openCount + dueCount > 0 && (
-            <Link href="/revision" className="btn-secondary">
-              Revision ({openCount + dueCount})
+            <Link href="/review" className="btn-secondary">
+              Review ({openCount + dueCount})
             </Link>
           )}
           <Link href="/" className="btn-primary">

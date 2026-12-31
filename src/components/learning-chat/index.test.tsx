@@ -188,7 +188,12 @@ describe('LearningChat reload and resume', () => {
 
     render(<LearningChat />)
     expect(await screen.findAllByText(new RegExp(past.slice(0, 18)))).not.toHaveLength(0)
-    expect(screen.getAllByText(/What would you change, and why\?/).length).toBeGreaterThan(0)
+    // The prompt appears once, in the chat transcript. The hint panel only
+    // holds the input hint and repeats nothing.
+    expect(screen.getAllByText('What would you change, and why?')).toHaveLength(1)
+    expect(screen.getAllByText('Spaced return')).toHaveLength(1)
+    expect(screen.queryByText(/Answer in the chat: what would you change/i)).toBeNull()
+    expect(screen.getAllByText('Type your answer in the chat below.')).toHaveLength(1)
     expect(fetchMock).not.toHaveBeenCalled()
     expect(window.location.search).toBe('?session=s1')
     expect(getSession('s1')?.flow).toMatchObject({ kind: 'return', stage: 'explain' })
